@@ -24,7 +24,7 @@
     "nodemailer": "^10.1.0",
     "postgres": "^3.4.7",
     "tsx": "^4.23.15",
-    "web-push": "^3.6.7"
+    "web-push": "^4.0.0"
   },
   "devDependencies": {
     "@types/nodemailer": "^8.0.2",
