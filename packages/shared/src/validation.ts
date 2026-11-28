@@ -65,20 +65,22 @@ export const CreateTaskViaTokenSchema = z.object({
   scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
 });
 
+// Store titles verbatim and reject blank titles.
+const TaskEditTitleSchema = z
+  .string()
+  .min(1)
+  .max(MAX_ITEM_TEXT_LENGTH)
+  .refine((title) => title.trim() !== '', 'Title must not be blank');
+
+export const TeamTaskTitleViaTokenSchema = z.strictObject({ title: TaskEditTitleSchema });
+
 // Update a task assigned to the caller (PATCH /api/integration/tasks/:taskId).
 // SP-facing names for the item fields: `title` → text, `scheduledAt` → remindAt
 // (same ISO-with-offset rule as UpdateItemSchema; null clears it).
 export const UpdateTaskViaTokenSchema = z
   .object({
     done: z.boolean().optional(),
-    // Stored verbatim like POST's title (SP verifies the echo); only blank is
-    // rejected.
-    title: z
-      .string()
-      .min(1)
-      .max(MAX_ITEM_TEXT_LENGTH)
-      .refine((s) => s.trim() !== '', 'Title must not be blank')
-      .optional(),
+    title: TaskEditTitleSchema.optional(),
     scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
     // Hand the task to another member of its Space, or null to release it.
     assigneeId: z.string().uuid().nullable().optional(),

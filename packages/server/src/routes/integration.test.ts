@@ -5,6 +5,7 @@ import {
   API_TOKEN_PREFIX,
   API_TOKEN_LENGTH,
   MAX_ITEMS_PER_PROJECT,
+  MAX_ITEM_TEXT_LENGTH,
   MEMBER_COLORS,
   TOS_VERSION,
   itemUrl,
@@ -814,7 +815,11 @@ describe('PATCH /api/integration/tasks/:taskId — done toggle', () => {
 });
 
 async function patchTask(taskId: string, token: string, body: unknown): Promise<Response> {
-  return app.request(`/api/integration/tasks/${taskId}`, {
+  return authPatch(`/api/integration/tasks/${taskId}`, token, body);
+}
+
+async function authPatch(path: string, token: string, body: unknown): Promise<Response> {
+  return app.request(path, {
     method: 'PATCH',
     headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -1176,6 +1181,7 @@ describe('GET /api/integration/spaces/:spaceId/team-tasks', () => {
       const res = await authGet(`/api/integration/spaces/${spaceId}/team-tasks`, token);
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({
+        canEditTeamTasks: true,
         tasks: [
           {
             id: free.id,
@@ -1212,7 +1218,7 @@ describe('GET /api/integration/spaces/:spaceId/team-tasks', () => {
 
     const res = await authGet(`/api/integration/spaces/${projectId}/team-tasks`, token);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ tasks: [], assignedTaskIds: [] });
+    expect(await res.json()).toEqual({ canEditTeamTasks: true, tasks: [], assignedTaskIds: [] });
   });
 
   it('returns the same 404 for unknown Spaces and Spaces without verified current membership', async () => {
@@ -1236,6 +1242,132 @@ describe('GET /api/integration/spaces/:spaceId/team-tasks', () => {
     const { projectId } = await setupSpace();
     const res = await app.request(`/api/integration/spaces/${projectId}/team-tasks`);
     expect(res.status).toBe(401);
+  });
+});
+
+describe('POST and PATCH /api/integration/spaces/:spaceId/team-tasks', () => {
+  const teamTasksPath = (spaceId: string): string =>
+    `/api/integration/spaces/${spaceId}/team-tasks`;
+
+  it('creates an unassigned primary-list task which is available to claim', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    const [{ slug }] = await db.select().from(projects).where(eq(projects.id, projectId));
+    const path = teamTasksPath(slug);
+    const broadcast = vi.spyOn(sseManager, 'broadcast');
+
+    const res = await authPost(path, token, { title: 'From SP' });
+    expect(res.status).toBe(201);
+    const { task } = await res.json();
+    expect(task).toMatchObject({ projectId, listId, title: 'From SP', done: false });
+
+    const [row] = await db.select().from(items).where(eq(items.id, task.id));
+    expect(row).toMatchObject({ createdBy: memberId, assignedTo: null });
+    const overview = await (await authGet(path, token)).json();
+    expect(overview).toMatchObject({
+      tasks: [{ id: task.id, title: 'From SP', assignee: null }],
+      assignedTaskIds: [],
+    });
+    expect(await (await authGet('/api/integration/tasks', token)).json()).toEqual({ tasks: [] });
+    const pool = await (await authGet('/api/integration/claimable-tasks', token)).json();
+    expect(pool.tasks).toEqual([task]);
+    expect(broadcast).toHaveBeenCalledWith(
+      projectId,
+      'item.created',
+      expect.objectContaining({ memberId, item: expect.objectContaining({ id: task.id }) }),
+    );
+    const [entry] = await db.select().from(activity).where(eq(activity.targetId, task.id));
+    expect(entry).toMatchObject({ action: 'item.created', memberId, meta: { source: 'sp' } });
+    broadcast.mockRestore();
+  });
+
+  it('renames both unassigned and teammate tasks and preserves ownership and schedule', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    const ann = await addScopedMember(projectId, uniqueEmail());
+    const remindAt = new Date('2026-07-01T09:00:00.000Z');
+    const repeat = {
+      freq: 'daily',
+      interval: 1,
+      tz: 'Europe/Berlin',
+      anchor: remindAt.toISOString(),
+    } as const;
+    const free = await addItem(listId, projectId, { assignedTo: null });
+    const assigned = await addItem(listId, projectId, { assignedTo: ann.id, remindAt, repeat });
+    const broadcast = vi.spyOn(sseManager, 'broadcast');
+
+    for (const original of [free, assigned]) {
+      const res = await authPatch(`${teamTasksPath(projectId)}/${original.id}`, token, {
+        title: '  Updated title  ',
+      });
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        task: { id: original.id, title: '  Updated title  ', done: false },
+      });
+      const [row] = await db.select().from(items).where(eq(items.id, original.id));
+      expect(row).toEqual({ ...original, text: '  Updated title  ', updatedAt: row.updatedAt });
+      const [entry] = await db.select().from(activity).where(eq(activity.targetId, original.id));
+      expect(entry).toMatchObject({
+        action: 'item.updated',
+        memberId,
+        meta: { source: 'sp', text: '  Updated title  ' },
+      });
+      expect(broadcast).toHaveBeenCalledWith(
+        projectId,
+        'item.updated',
+        expect.objectContaining({ memberId, item: expect.objectContaining({ id: original.id }) }),
+      );
+    }
+    expect(await db.select().from(assignmentNotifications)).toEqual([]);
+    broadcast.mockRestore();
+  });
+
+  it('rejects writes outside the space and to tasks outside the open primary list', async () => {
+    const { projectId, listId, token, email } = await setupSpace();
+    const foreign = await createProject();
+    const another = await createProject();
+    await addScopedMember(another.project.id, email);
+    const checklist = await addChecklistList(projectId);
+    const wrongAssignee = await addScopedMember(another.project.id, uniqueEmail());
+    const protectedTasks = [
+      await addItem(checklist, projectId),
+      await addItem(listId, projectId, { checked: true }),
+      await addItem(listId, projectId, { deletedAt: new Date() }),
+      await addItem(listId, projectId, { assignedTo: wrongAssignee.id }),
+      await addItem(another.listId, another.project.id),
+    ];
+    const path = teamTasksPath(projectId);
+    for (const item of protectedTasks) {
+      expect((await authPatch(`${path}/${item.id}`, token, { title: 'Forbidden' })).status).toBe(
+        404,
+      );
+      const [row] = await db.select().from(items).where(eq(items.id, item.id));
+      expect(row).toEqual(item);
+    }
+    const foreignPath = teamTasksPath(foreign.project.slug);
+    const target = await addItem(foreign.listId, foreign.project.id);
+    expect((await authPost(foreignPath, token, { title: 'Forbidden' })).status).toBe(404);
+    expect(
+      (await authPatch(`${foreignPath}/${target.id}`, token, { title: 'Forbidden' })).status,
+    ).toBe(404);
+    expect((await authPatch(`${path}/bad-id`, token, { title: 'Forbidden' })).status).toBe(404);
+  });
+
+  it('requires authorization and accepts only a valid title in each write', async () => {
+    const { projectId, listId, token } = await setupSpace();
+    const item = await addItem(listId, projectId);
+    const path = teamTasksPath(projectId);
+    expect((await app.request(path, { method: 'POST' })).status).toBe(401);
+    expect((await app.request(`${path}/${item.id}`, { method: 'PATCH' })).status).toBe(401);
+
+    for (const body of [
+      {},
+      { title: '  ' },
+      { title: 'x'.repeat(MAX_ITEM_TEXT_LENGTH + 1) },
+      { title: 'New title', assigneeId: null },
+    ]) {
+      expect((await authPost(path, token, body)).status).toBe(422);
+      expect((await authPatch(`${path}/${item.id}`, token, body)).status).toBe(422);
+    }
+    expect(await db.select().from(items)).toEqual([item]);
   });
 });
 

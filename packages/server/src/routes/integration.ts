@@ -3,7 +3,7 @@
 // same verified email is a member of N projects, the token can act in all of
 // them. This is intentional so a user can use one PAT across all their Spaces.
 // Revocation is per-token via DELETE /auth/api-tokens/:id.
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import {
   eq,
   ne,
@@ -43,6 +43,7 @@ import {
   POSITION_GAP,
   CreateSpaceViaTokenSchema,
   CreateTaskViaTokenSchema,
+  TeamTaskTitleViaTokenSchema,
   UpdateTaskViaTokenSchema,
   type SPTask,
 } from '@plainspace/shared';
@@ -85,7 +86,7 @@ async function loadIntegrationScope(emailLookup: Buffer): Promise<IntegrationSco
 function serializeSPTask(
   item: ItemRow,
   list: ListRow,
-  project: ProjectRow,
+  project: Pick<ProjectRow, 'id' | 'name' | 'slug'>,
   origin: string,
 ): SPTask {
   return {
@@ -240,7 +241,9 @@ integrationRoutes.get('/tasks', async (c) => {
 // membership — a foreign or unknown Space is 404 (never a leak). The task is
 // authored as the caller's own member for that Space (createdBy), mirroring the
 // in-app POST /items but PAT-authed instead of member-token-authed.
-integrationRoutes.post('/tasks', async (c) => {
+integrationRoutes.post('/tasks', (c) => createTask(c));
+
+async function createTask(c: Context<{ Variables: ApiTokenContext }>, teamSpaceId?: string) {
   const emailLookup = c.get('apiTokenEmailLookup');
 
   // Burst-limit before any work (matches POST /spaces): a leaked PAT or runaway
@@ -259,26 +262,21 @@ integrationRoutes.post('/tasks', async (c) => {
   if (body === null) {
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
-  const parsed = CreateTaskViaTokenSchema.safeParse(body);
+  const parsed =
+    teamSpaceId === undefined
+      ? CreateTaskViaTokenSchema.safeParse(body)
+      : TeamTaskTitleViaTokenSchema.transform(({ title }) => ({
+          spaceId: teamSpaceId,
+          title,
+          scheduledAt: null,
+        })).safeParse(body);
   if (!parsed.success) {
     return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 422);
   }
 
+  const { spaceId, scheduledAt } = parsed.data;
   const scope = await loadIntegrationScope(emailLookup);
-  if (scope.memberRows.length === 0) {
-    return c.json({ error: 'Space not found' }, 404);
-  }
-
-  // Resolve spaceId (id OR slug) against the caller's own projects in memory:
-  // matching in JS avoids a uuid-column cast error when spaceId is a slug, and
-  // limiting to scope.projectIds means a foreign or unknown Space simply isn't
-  // found (404, no probe of a Space the caller isn't a member of).
-  const projectRows = await db.query.projects.findMany({
-    where: inArray(projects.id, scope.projectIds),
-  });
-  const project = projectRows.find(
-    (p) => p.id === parsed.data.spaceId || p.slug === parsed.data.spaceId,
-  );
+  const project = await findSpaceInScope(spaceId, scope);
   const member = project && scope.memberByProjectId.get(project.id);
   if (!project || !member) {
     return c.json({ error: 'Space not found' }, 404);
@@ -304,22 +302,17 @@ integrationRoutes.post('/tasks', async (c) => {
       .where(and(eq(items.listId, list.id), isNull(items.deletedAt)));
     const position = (maxPos ?? 0) + POSITION_GAP;
 
-    // Assign to the caller's own member. GET /api/integration/tasks only returns
-    // tasks assigned to the caller, so an unassigned task would be invisible to
-    // SP's poll — the client would treat its own just-created task as
-    // deleted-remotely and drop it. Self-assignment enqueues no notification
-    // (assignee === creator) and keeps the task out of the claim pool (owned,
-    // not up for grabs). columnId/checked fall to their DB defaults ('todo' /
-    // false): a task added from SP always starts open.
+    // Personal tasks are self-assigned so SP's personal poll can find them.
+    // Team tasks start unassigned and are available to claim.
     const [item] = await tx
       .insert(items)
       .values({
         listId: list.id,
         projectId: project.id,
         text: parsed.data.title,
-        remindAt: parsed.data.scheduledAt ? new Date(parsed.data.scheduledAt) : null,
+        remindAt: scheduledAt ? new Date(scheduledAt) : null,
         position,
-        assignedTo: member.id,
+        assignedTo: teamSpaceId === undefined ? member.id : null,
         createdBy: member.id,
       })
       .returning();
@@ -345,7 +338,7 @@ integrationRoutes.post('/tasks', async (c) => {
   void sseManager.broadcast(project.id, 'activity', { entry: activityEntry });
 
   return c.json({ task: serializeSPTask(item, list, project, appOrigin()) }, 201);
-});
+}
 
 // GET /api/integration/tasks/:taskId - Get single task
 integrationRoutes.get('/tasks/:taskId', async (c) => {
@@ -603,7 +596,7 @@ async function findSpaceInScope(spaceId: string, scope: IntegrationScope) {
   if (scope.projectIds.length === 0) return undefined;
   const spaces = await db.query.projects.findMany({
     where: inArray(projects.id, scope.projectIds),
-    columns: { id: true, slug: true },
+    columns: { id: true, name: true, slug: true },
   });
   return spaces.find((p) => p.id === spaceId || p.slug === spaceId);
 }
@@ -664,6 +657,7 @@ integrationRoutes.get('/spaces/:spaceId/team-tasks', async (c) => {
 
   const origin = appOrigin();
   return c.json({
+    canEditTeamTasks: true,
     tasks: rows
       .filter((row) => row.isOpenPrimaryTask)
       .map(({ id, title, repeat, assignee }) => ({
@@ -675,6 +669,85 @@ integrationRoutes.get('/spaces/:spaceId/team-tasks', async (c) => {
       })),
     assignedTaskIds: rows.filter((row) => row.assignee?.id === me.id).map((row) => row.id),
   });
+});
+
+integrationRoutes.post('/spaces/:spaceId/team-tasks', (c) => createTask(c, c.req.param('spaceId')));
+
+integrationRoutes.patch('/spaces/:spaceId/team-tasks/:taskId', async (c) => {
+  const taskId = c.req.param('taskId');
+  if (!isUuid(taskId)) {
+    return c.json({ error: 'Task not found' }, 404);
+  }
+
+  const scope = await loadIntegrationScope(c.get('apiTokenEmailLookup'));
+  const project = await findSpaceInScope(c.req.param('spaceId'), scope);
+  const member = project && scope.memberByProjectId.get(project.id);
+  if (!project || !member) {
+    return c.json({ error: 'Space not found' }, 404);
+  }
+  if (!checkRateLimit(`item-update:${member.id}`, 240, 60_000)) {
+    return c.json({ error: 'Too many item updates, slow down a moment' }, 429);
+  }
+
+  const body = await readJson(c);
+  if (body === null) {
+    return c.json({ error: 'Invalid JSON body' }, 400);
+  }
+  const parsed = TeamTaskTitleViaTokenSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 422);
+  }
+  const { title } = parsed.data;
+
+  const list = await db.query.lists.findFirst({
+    where: and(eq(lists.projectId, project.id), isNull(lists.panelId)),
+  });
+  if (!list) {
+    return c.json({ error: 'Task not found' }, 404);
+  }
+
+  const result = await db.transaction(async (tx) => {
+    const spaceMemberIds = tx
+      .select({ id: members.id })
+      .from(members)
+      .where(eq(members.projectId, project.id));
+    const [item] = await tx
+      .update(items)
+      .set({ text: title })
+      .where(
+        and(
+          eq(items.id, taskId),
+          eq(items.projectId, project.id),
+          eq(items.listId, list.id),
+          eq(items.checked, false),
+          isNull(items.deletedAt),
+          or(isNull(items.assignedTo), inArray(items.assignedTo, spaceMemberIds)),
+        ),
+      )
+      .returning();
+    if (!item) return null;
+
+    const activityEntry = await recordActivity(tx, {
+      projectId: project.id,
+      memberId: member.id,
+      action: 'item.updated',
+      targetType: 'item',
+      targetId: taskId,
+      meta: { text: title, source: 'sp' },
+    });
+    return { item, activityEntry };
+  });
+  if (!result) {
+    return c.json({ error: 'Task not found' }, 404);
+  }
+
+  const { item, activityEntry } = result;
+  void sseManager.broadcast(project.id, 'item.updated', {
+    item: serializeItem(item),
+    memberId: member.id,
+  });
+  void sseManager.broadcast(project.id, 'activity', { entry: activityEntry });
+  return c.json({ task: serializeSPTask(item, list, project, appOrigin()) });
 });
 
 // GET /api/integration/claimable-tasks - The claim pool: unassigned, not-done,
