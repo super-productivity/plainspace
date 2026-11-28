@@ -4,7 +4,21 @@
 // them. This is intentional so a user can use one PAT across all their Spaces.
 // Revocation is per-token via DELETE /auth/api-tokens/:id.
 import { Hono } from 'hono';
-import { eq, ne, and, isNull, inArray, gt, asc, desc, count, max } from 'drizzle-orm';
+import {
+  eq,
+  ne,
+  and,
+  or,
+  isNull,
+  isNotNull,
+  inArray,
+  gt,
+  asc,
+  desc,
+  count,
+  max,
+  sql,
+} from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { db } from '../db/connection.js';
 import { assignmentNotifications, members, items, lists, projects } from '../db/schema.js';
@@ -585,21 +599,21 @@ integrationRoutes.delete('/tasks/:taskId', async (c) => {
   return c.body(null, 204);
 });
 
+async function findSpaceInScope(spaceId: string, scope: IntegrationScope) {
+  if (scope.projectIds.length === 0) return undefined;
+  const spaces = await db.query.projects.findMany({
+    where: inArray(projects.id, scope.projectIds),
+    columns: { id: true, slug: true },
+  });
+  return spaces.find((p) => p.id === spaceId || p.slug === spaceId);
+}
+
 // GET /api/integration/spaces/:spaceId/members - Who a task in this Space can be
 // handed to: every member but the caller. `spaceId` is the id OR slug (as in
 // POST /tasks); a Space the caller is not a member of is 404.
 integrationRoutes.get('/spaces/:spaceId/members', async (c) => {
   const scope = await loadIntegrationScope(c.get('apiTokenEmailLookup'));
-  const spaceId = c.req.param('spaceId');
-  const project =
-    scope.projectIds.length > 0
-      ? (
-          await db.query.projects.findMany({
-            where: inArray(projects.id, scope.projectIds),
-            columns: { id: true, slug: true },
-          })
-        ).find((p) => p.id === spaceId || p.slug === spaceId)
-      : undefined;
+  const project = await findSpaceInScope(c.req.param('spaceId'), scope);
   const me = project && scope.memberByProjectId.get(project.id);
   if (!project || !me) {
     return c.json({ error: 'Space not found' }, 404);
@@ -610,6 +624,57 @@ integrationRoutes.get('/spaces/:spaceId/members', async (c) => {
     orderBy: asc(members.joinedAt),
   });
   return c.json({ members: rows });
+});
+
+// GET /api/integration/spaces/:spaceId/team-tasks - Open primary-list tasks and
+// the caller's undeleted assignments, from one snapshot of this Space.
+integrationRoutes.get('/spaces/:spaceId/team-tasks', async (c) => {
+  const scope = await loadIntegrationScope(c.get('apiTokenEmailLookup'));
+  const project = await findSpaceInScope(c.req.param('spaceId'), scope);
+  const me = project && scope.memberByProjectId.get(project.id);
+  if (!project || !me) {
+    return c.json({ error: 'Space not found' }, 404);
+  }
+
+  const openPrimaryTask = and(
+    eq(items.checked, false),
+    isNotNull(lists.id),
+    isNull(lists.panelId),
+    or(isNull(items.assignedTo), isNotNull(members.id)),
+  );
+  const rows = await db
+    .select({
+      id: items.id,
+      title: items.text,
+      repeat: items.repeat,
+      assignee: { id: members.id, displayName: members.displayName },
+      isOpenPrimaryTask: sql<boolean>`${openPrimaryTask}`,
+    })
+    .from(items)
+    .leftJoin(lists, and(eq(lists.id, items.listId), eq(lists.projectId, project.id)))
+    .leftJoin(members, and(eq(members.id, items.assignedTo), eq(members.projectId, project.id)))
+    .where(
+      and(
+        eq(items.projectId, project.id),
+        isNull(items.deletedAt),
+        or(openPrimaryTask, eq(items.assignedTo, me.id)),
+      ),
+    )
+    .orderBy(asc(items.position), asc(items.id));
+
+  const origin = appOrigin();
+  return c.json({
+    tasks: rows
+      .filter((row) => row.isOpenPrimaryTask)
+      .map(({ id, title, repeat, assignee }) => ({
+        id,
+        title,
+        isRecurring: repeat !== null,
+        url: itemUrl(origin, project.slug, id),
+        assignee,
+      })),
+    assignedTaskIds: rows.filter((row) => row.assignee?.id === me.id).map((row) => row.id),
+  });
 });
 
 // GET /api/integration/claimable-tasks - The claim pool: unassigned, not-done,
