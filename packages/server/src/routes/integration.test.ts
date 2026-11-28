@@ -7,6 +7,7 @@ import {
   MAX_ITEMS_PER_PROJECT,
   MEMBER_COLORS,
   TOS_VERSION,
+  itemUrl,
 } from '@plainspace/shared';
 import { createApp } from '../app.js';
 import { db } from '../db/connection.js';
@@ -1132,6 +1133,109 @@ describe('GET /api/integration/spaces/:spaceId/members', () => {
       404,
     );
     expect((await authGet('/api/integration/spaces/nope/members', token)).status).toBe(404);
+  });
+});
+
+describe('GET /api/integration/spaces/:spaceId/team-tasks', () => {
+  it('returns open primary-list tasks and IDs of all undeleted tasks assigned to the caller', async () => {
+    const { projectId, listId, memberId, token, email } = await setupSpace();
+    const [{ slug }] = await db
+      .update(projects)
+      .set({ sharingMode: 'private' })
+      .where(eq(projects.id, projectId))
+      .returning();
+    const ann = await addScopedMember(projectId, uniqueEmail(), { displayName: 'Ann' });
+    const free = await addItem(listId, projectId, { text: 'Free', position: 1 });
+    const remindAt = new Date('2026-07-01T09:00:00.000Z');
+    const assigned = await addItem(listId, projectId, {
+      text: 'Ann’s task',
+      position: 2,
+      assignedTo: ann.id,
+      remindAt,
+      repeat: { freq: 'daily', interval: 1, tz: 'Europe/Berlin', anchor: remindAt.toISOString() },
+    });
+    const mine = await addItem(listId, projectId, { assignedTo: memberId, position: 3 });
+    const done = await addItem(listId, projectId, {
+      assignedTo: memberId,
+      checked: true,
+      position: 4,
+    });
+    await addItem(listId, projectId, { assignedTo: ann.id, checked: true });
+    await addItem(listId, projectId, { assignedTo: memberId, deletedAt: new Date() });
+    const checklist = await addChecklistList(projectId);
+    const checklistTask = await addItem(checklist, projectId, {
+      assignedTo: memberId,
+      position: 5,
+    });
+    const other = await createProject('Another Space');
+    const otherSpaceMember = await addScopedMember(other.project.id, email);
+    await addItem(other.listId, other.project.id, { assignedTo: otherSpaceMember.id });
+
+    const origin = process.env.APP_URL ?? 'http://localhost:5173';
+    for (const spaceId of [projectId, slug]) {
+      const res = await authGet(`/api/integration/spaces/${spaceId}/team-tasks`, token);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({
+        tasks: [
+          {
+            id: free.id,
+            title: free.text,
+            isRecurring: false,
+            url: itemUrl(origin, slug, free.id),
+            assignee: null,
+          },
+          {
+            id: assigned.id,
+            title: assigned.text,
+            isRecurring: true,
+            url: itemUrl(origin, slug, assigned.id),
+            assignee: { id: ann.id, displayName: 'Ann' },
+          },
+          {
+            id: mine.id,
+            title: mine.text,
+            isRecurring: false,
+            url: itemUrl(origin, slug, mine.id),
+            assignee: { id: memberId, displayName: 'Tester' },
+          },
+        ],
+        assignedTaskIds: [mine.id, done.id, checklistTask.id],
+      });
+    }
+  });
+
+  it('omits a task with an invalid assignee from another Space', async () => {
+    const { projectId, listId, token } = await setupSpace();
+    const { project } = await createProject();
+    const foreign = await addScopedMember(project.id, uniqueEmail());
+    await addItem(listId, projectId, { assignedTo: foreign.id });
+
+    const res = await authGet(`/api/integration/spaces/${projectId}/team-tasks`, token);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ tasks: [], assignedTaskIds: [] });
+  });
+
+  it('returns the same 404 for unknown Spaces and Spaces without verified current membership', async () => {
+    const { email, token } = await setupSpace();
+    const { project: foreign, listId } = await createProject();
+    await addItem(listId, foreign.id);
+    const { project: stale } = await createProject();
+    await addScopedMember(stale.id, email, { tosVersion: 'old' });
+    const { project: unverified } = await createProject();
+    const member = await addScopedMember(unverified.id, email);
+    await db.update(members).set({ emailVerified: false }).where(eq(members.id, member.id));
+
+    for (const spaceId of [foreign.id, foreign.slug, stale.id, unverified.id, 'unknown']) {
+      const res = await authGet(`/api/integration/spaces/${spaceId}/team-tasks`, token);
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: 'Space not found' });
+    }
+  });
+
+  it('requires a token', async () => {
+    const { projectId } = await setupSpace();
+    const res = await app.request(`/api/integration/spaces/${projectId}/team-tasks`);
+    expect(res.status).toBe(401);
   });
 });
 
