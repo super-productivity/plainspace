@@ -270,9 +270,11 @@ itemRoutes.patch('/:itemId', authMiddleware, uuidParam('itemId'), async (c) => {
   }
 
   const result = await db.transaction(async (tx) => {
-    const existing = await tx.query.items.findFirst({
-      where: and(eq(items.id, itemId), eq(items.projectId, project.id), isNull(items.deletedAt)),
-    });
+    const [existing] = await tx
+      .select()
+      .from(items)
+      .where(and(eq(items.id, itemId), eq(items.projectId, project.id), isNull(items.deletedAt)))
+      .for('no key update');
     if (!existing) return null;
 
     if (parsed.data.assignedTo) {

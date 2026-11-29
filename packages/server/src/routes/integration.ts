@@ -3,7 +3,7 @@
 // same verified email is a member of N projects, the token can act in all of
 // them. This is intentional so a user can use one PAT across all their Spaces.
 // Revocation is per-token via DELETE /auth/api-tokens/:id.
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
 import {
   eq,
   ne,
@@ -43,6 +43,8 @@ import {
   POSITION_GAP,
   CreateSpaceViaTokenSchema,
   CreateTaskViaTokenSchema,
+  TeamTaskTitleViaTokenSchema,
+  UpdateTeamTaskViaTokenSchema,
   UpdateTaskViaTokenSchema,
   type SPTask,
 } from '@plainspace/shared';
@@ -57,6 +59,32 @@ type MemberRow = typeof members.$inferSelect;
 type ItemRow = typeof items.$inferSelect;
 type ListRow = typeof lists.$inferSelect;
 type ProjectRow = typeof projects.$inferSelect;
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function queueAssignmentNotification(
+  tx: Tx,
+  itemId: string,
+  memberId: string,
+): Promise<void> {
+  await tx
+    .insert(assignmentNotifications)
+    .values({ memberId, itemId })
+    .onConflictDoUpdate({
+      target: [assignmentNotifications.memberId, assignmentNotifications.itemId],
+      set: { assignedAt: new Date() },
+    });
+}
+
+function scheduleUpdates(item: ItemRow, scheduledAt: string | null): Partial<ItemRow> | null {
+  // Removing a recurring schedule would discard the Space's repeat rule.
+  if (scheduledAt === null && item.repeat) return null;
+  const updates: Partial<ItemRow> = {
+    remindAt: scheduledAt ? new Date(scheduledAt) : null,
+    notifiedAt: null,
+  };
+  applyRepeatUpdate(updates, { remindAt: scheduledAt }, item);
+  return updates;
+}
 
 type IntegrationScope = {
   memberRows: MemberRow[];
@@ -85,7 +113,7 @@ async function loadIntegrationScope(emailLookup: Buffer): Promise<IntegrationSco
 function serializeSPTask(
   item: ItemRow,
   list: ListRow,
-  project: ProjectRow,
+  project: Pick<ProjectRow, 'id' | 'name' | 'slug'>,
   origin: string,
 ): SPTask {
   return {
@@ -240,7 +268,9 @@ integrationRoutes.get('/tasks', async (c) => {
 // membership — a foreign or unknown Space is 404 (never a leak). The task is
 // authored as the caller's own member for that Space (createdBy), mirroring the
 // in-app POST /items but PAT-authed instead of member-token-authed.
-integrationRoutes.post('/tasks', async (c) => {
+integrationRoutes.post('/tasks', (c) => createTask(c));
+
+async function createTask(c: Context<{ Variables: ApiTokenContext }>, teamSpaceId?: string) {
   const emailLookup = c.get('apiTokenEmailLookup');
 
   // Burst-limit before any work (matches POST /spaces): a leaked PAT or runaway
@@ -259,26 +289,21 @@ integrationRoutes.post('/tasks', async (c) => {
   if (body === null) {
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
-  const parsed = CreateTaskViaTokenSchema.safeParse(body);
+  const parsed =
+    teamSpaceId === undefined
+      ? CreateTaskViaTokenSchema.safeParse(body)
+      : TeamTaskTitleViaTokenSchema.transform(({ title }) => ({
+          spaceId: teamSpaceId,
+          title,
+          scheduledAt: null,
+        })).safeParse(body);
   if (!parsed.success) {
     return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 422);
   }
 
+  const { spaceId, scheduledAt } = parsed.data;
   const scope = await loadIntegrationScope(emailLookup);
-  if (scope.memberRows.length === 0) {
-    return c.json({ error: 'Space not found' }, 404);
-  }
-
-  // Resolve spaceId (id OR slug) against the caller's own projects in memory:
-  // matching in JS avoids a uuid-column cast error when spaceId is a slug, and
-  // limiting to scope.projectIds means a foreign or unknown Space simply isn't
-  // found (404, no probe of a Space the caller isn't a member of).
-  const projectRows = await db.query.projects.findMany({
-    where: inArray(projects.id, scope.projectIds),
-  });
-  const project = projectRows.find(
-    (p) => p.id === parsed.data.spaceId || p.slug === parsed.data.spaceId,
-  );
+  const project = await findSpaceInScope(spaceId, scope);
   const member = project && scope.memberByProjectId.get(project.id);
   if (!project || !member) {
     return c.json({ error: 'Space not found' }, 404);
@@ -304,22 +329,17 @@ integrationRoutes.post('/tasks', async (c) => {
       .where(and(eq(items.listId, list.id), isNull(items.deletedAt)));
     const position = (maxPos ?? 0) + POSITION_GAP;
 
-    // Assign to the caller's own member. GET /api/integration/tasks only returns
-    // tasks assigned to the caller, so an unassigned task would be invisible to
-    // SP's poll — the client would treat its own just-created task as
-    // deleted-remotely and drop it. Self-assignment enqueues no notification
-    // (assignee === creator) and keeps the task out of the claim pool (owned,
-    // not up for grabs). columnId/checked fall to their DB defaults ('todo' /
-    // false): a task added from SP always starts open.
+    // Personal tasks are self-assigned so SP's personal poll can find them.
+    // Team tasks start unassigned and are available to claim.
     const [item] = await tx
       .insert(items)
       .values({
         listId: list.id,
         projectId: project.id,
         text: parsed.data.title,
-        remindAt: parsed.data.scheduledAt ? new Date(parsed.data.scheduledAt) : null,
+        remindAt: scheduledAt ? new Date(scheduledAt) : null,
         position,
-        assignedTo: member.id,
+        assignedTo: teamSpaceId === undefined ? member.id : null,
         createdBy: member.id,
       })
       .returning();
@@ -345,7 +365,7 @@ integrationRoutes.post('/tasks', async (c) => {
   void sseManager.broadcast(project.id, 'activity', { entry: activityEntry });
 
   return c.json({ task: serializeSPTask(item, list, project, appOrigin()) }, 201);
-});
+}
 
 // GET /api/integration/tasks/:taskId - Get single task
 integrationRoutes.get('/tasks/:taskId', async (c) => {
@@ -407,92 +427,64 @@ integrationRoutes.patch('/tasks/:taskId', async (c) => {
     return c.json({ error: 'Task not found' }, 404);
   }
 
-  const item = await db.query.items.findFirst({
-    where: and(
-      eq(items.id, taskId),
-      inArray(items.projectId, scope.projectIds),
-      inArray(items.assignedTo, scope.memberIds),
-      isNull(items.deletedAt),
-    ),
-  });
-
-  if (!item || !isAssignedToScopedMember(item, scope)) {
-    return c.json({ error: 'Task not found' }, 404);
-  }
-
-  // Find the member for this project to set checkedBy
-  const member = scope.memberByProjectId.get(item.projectId);
-  if (!member) {
-    return c.json({ error: 'Task not found' }, 404);
-  }
-
-  const [list, proj] = await Promise.all([
-    db.query.lists.findFirst({ where: eq(lists.id, item.listId) }),
-    db.query.projects.findFirst({ where: eq(projects.id, item.projectId) }),
-  ]);
-
-  if (!list || !proj) {
-    return c.json({ error: 'Task not found' }, 404);
-  }
-
-  // The new assignee must be a member of the task's Space (as in-app).
-  if (assigneeId) {
-    const assignee = await db.query.members.findFirst({
-      where: and(eq(members.id, assigneeId), eq(members.projectId, item.projectId)),
-      columns: { id: true },
-    });
-    if (!assignee) {
-      return c.json({ error: 'Member not found' }, 404);
-    }
-  }
-
-  // Field handling mirrors the in-app PATCH (routes/items.ts).
-  const updates: Partial<typeof items.$inferInsert> = {};
-  if (title !== undefined) updates.text = title;
-  if (assigneeId !== undefined) updates.assignedTo = assigneeId;
-  if (scheduledAt !== undefined) {
-    // Unscheduling a recurring task would silently drop its rule for the whole
-    // Space; reject instead, so recurrence is only ever ended in-app. 409, not
-    // 422: it's a state conflict (the task became recurring), and SP reads a
-    // 422 on a pushed field as "server too old" and stops pushing it.
-    if (scheduledAt === null && item.repeat) {
-      return c.json({ error: 'repeat_requires_remind_at' }, 409);
-    }
-    updates.remindAt = scheduledAt ? new Date(scheduledAt) : null;
-    // Re-scheduling re-arms the fire; a stale notified_at must not suppress it.
-    updates.notifiedAt = null;
-    applyRepeatUpdate(updates, { remindAt: scheduledAt }, item);
-  }
-  if (done !== undefined) {
-    updates.checked = done;
-    updates.checkedBy = done ? member.id : null;
-    // Keep columnId in lockstep with checked, exactly like the in-app PATCH:
-    // checking moves to 'done', unchecking a done item falls back to 'todo'.
-    updates.columnId = done ? 'done' : item.columnId === 'done' ? 'todo' : item.columnId;
-    // Same recurring-completion transition the in-app PATCH applies: advance
-    // remind_at to the next occurrence on complete (roll back on un-complete)
-    // and free notified_at, so a recurring task completed from SP isn't
-    // reopened by the day-start sweep. Skipped when this PATCH re-schedules.
-    if (scheduledAt === undefined) {
-      Object.assign(updates, recurrenceUpdateOnCheck(item, done, new Date()));
-    }
-  }
   const result = await db.transaction(async (tx) => {
-    const [updated] = await tx
-      .update(items)
-      .set(updates)
+    // Recurrence transitions must derive from the latest schedule, including
+    // any team reschedule that was already waiting to update this row.
+    const [task] = await tx
+      .select({ item: items, list: lists, proj: projects })
+      .from(items)
+      .innerJoin(lists, eq(lists.id, items.listId))
+      .innerJoin(projects, eq(projects.id, items.projectId))
       .where(
         and(
           eq(items.id, taskId),
-          eq(items.projectId, item.projectId),
-          eq(items.assignedTo, member.id),
+          inArray(items.projectId, scope.projectIds),
+          inArray(items.assignedTo, scope.memberIds),
           isNull(items.deletedAt),
         ),
       )
-      .returning();
-    if (!updated) {
-      return null;
+      .for('no key update', { of: items });
+    const member = task && scope.memberByProjectId.get(task.item.projectId);
+    if (!member || task.item.assignedTo !== member.id) {
+      return { error: 'Task not found', status: 404 } as const;
     }
+    const { item, list, proj } = task;
+
+    // The new assignee must be a member of the task's Space (as in-app).
+    if (assigneeId) {
+      const assignee = await tx.query.members.findFirst({
+        where: and(eq(members.id, assigneeId), eq(members.projectId, item.projectId)),
+        columns: { id: true },
+      });
+      if (!assignee) {
+        return { error: 'Member not found', status: 404 } as const;
+      }
+    }
+
+    // Field handling mirrors the in-app PATCH (routes/items.ts).
+    const updates: Partial<typeof items.$inferInsert> = {};
+    if (title !== undefined) updates.text = title;
+    if (assigneeId !== undefined) updates.assignedTo = assigneeId;
+    if (scheduledAt !== undefined) {
+      const schedule = scheduleUpdates(item, scheduledAt);
+      if (!schedule) return { error: 'repeat_requires_remind_at', status: 409 } as const;
+      Object.assign(updates, schedule);
+    }
+    if (done !== undefined) {
+      updates.checked = done;
+      updates.checkedBy = done ? member.id : null;
+      // Keep columnId in lockstep with checked, exactly like the in-app PATCH:
+      // checking moves to 'done', unchecking a done item falls back to 'todo'.
+      updates.columnId = done ? 'done' : item.columnId === 'done' ? 'todo' : item.columnId;
+      // Same recurring-completion transition the in-app PATCH applies: advance
+      // remind_at to the next occurrence on complete (roll back on un-complete)
+      // and free notified_at, so a recurring task completed from SP isn't
+      // reopened by the day-start sweep. Skipped when this PATCH re-schedules.
+      if (scheduledAt === undefined) {
+        Object.assign(updates, recurrenceUpdateOnCheck(item, done, new Date()));
+      }
+    }
+    const [updated] = await tx.update(items).set(updates).where(eq(items.id, taskId)).returning();
 
     // Same actions as the in-app PATCH: a completion flip wins, then a
     // reassignment, else a rename is 'item.updated'; a reschedule alone
@@ -521,29 +513,23 @@ integrationRoutes.patch('/tasks/:taskId', async (c) => {
 
     // Queue the "assigned to you" push for the new assignee, as in-app.
     if (assigneeId && assigneeId !== member.id) {
-      await tx
-        .insert(assignmentNotifications)
-        .values({ memberId: assigneeId, itemId: taskId })
-        .onConflictDoUpdate({
-          target: [assignmentNotifications.memberId, assignmentNotifications.itemId],
-          set: { assignedAt: new Date() },
-        });
+      await queueAssignmentNotification(tx, taskId, assigneeId);
     }
-    return { updated, activityEntry };
+    return { updated, activityEntry, list, proj, member };
   });
-  if (!result) {
-    return c.json({ error: 'Task not found' }, 404);
+  if ('error' in result) {
+    return c.json({ error: result.error }, result.status);
   }
 
-  const { updated, activityEntry } = result;
+  const { updated, activityEntry, list, proj, member } = result;
 
   const serialized = serializeItem(updated);
-  void sseManager.broadcast(item.projectId, 'item.updated', {
+  void sseManager.broadcast(updated.projectId, 'item.updated', {
     item: serialized,
     memberId: member.id,
   });
   if (activityEntry) {
-    void sseManager.broadcast(item.projectId, 'activity', { entry: activityEntry });
+    void sseManager.broadcast(updated.projectId, 'activity', { entry: activityEntry });
   }
 
   return c.json({ task: serializeSPTask(updated, list, proj, appOrigin()) });
@@ -603,7 +589,7 @@ async function findSpaceInScope(spaceId: string, scope: IntegrationScope) {
   if (scope.projectIds.length === 0) return undefined;
   const spaces = await db.query.projects.findMany({
     where: inArray(projects.id, scope.projectIds),
-    columns: { id: true, slug: true },
+    columns: { id: true, name: true, slug: true },
   });
   return spaces.find((p) => p.id === spaceId || p.slug === spaceId);
 }
@@ -647,7 +633,8 @@ integrationRoutes.get('/spaces/:spaceId/team-tasks', async (c) => {
       id: items.id,
       title: items.text,
       repeat: items.repeat,
-      assignee: { id: members.id, displayName: members.displayName },
+      remindAt: items.remindAt,
+      assignee: { id: members.id, displayName: members.displayName, color: members.color },
       isOpenPrimaryTask: sql<boolean>`${openPrimaryTask}`,
     })
     .from(items)
@@ -664,17 +651,125 @@ integrationRoutes.get('/spaces/:spaceId/team-tasks', async (c) => {
 
   const origin = appOrigin();
   return c.json({
+    canEditTeamTasks: true,
+    canAssignUnclaimedTasks: true,
+    canScheduleTeamTasks: true,
     tasks: rows
       .filter((row) => row.isOpenPrimaryTask)
-      .map(({ id, title, repeat, assignee }) => ({
+      .map(({ id, title, repeat, remindAt, assignee }) => ({
         id,
         title,
+        scheduledAt: remindAt?.toISOString() ?? null,
         isRecurring: repeat !== null,
         url: itemUrl(origin, project.slug, id),
         assignee,
       })),
     assignedTaskIds: rows.filter((row) => row.assignee?.id === me.id).map((row) => row.id),
   });
+});
+
+integrationRoutes.post('/spaces/:spaceId/team-tasks', (c) => createTask(c, c.req.param('spaceId')));
+
+integrationRoutes.patch('/spaces/:spaceId/team-tasks/:taskId', async (c) => {
+  const taskId = c.req.param('taskId');
+  if (!isUuid(taskId)) {
+    return c.json({ error: 'Task not found' }, 404);
+  }
+
+  const scope = await loadIntegrationScope(c.get('apiTokenEmailLookup'));
+  const project = await findSpaceInScope(c.req.param('spaceId'), scope);
+  const member = project && scope.memberByProjectId.get(project.id);
+  if (!project || !member) {
+    return c.json({ error: 'Space not found' }, 404);
+  }
+  if (!checkRateLimit(`item-update:${member.id}`, 240, 60_000)) {
+    return c.json({ error: 'Too many item updates, slow down a moment' }, 429);
+  }
+
+  const body = await readJson(c);
+  if (body === null) {
+    return c.json({ error: 'Invalid JSON body' }, 400);
+  }
+  const parsed = UpdateTeamTaskViaTokenSchema.safeParse(body);
+  if (!parsed.success) {
+    return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 422);
+  }
+  const patch = parsed.data;
+  const assigneeId = 'assigneeId' in patch ? patch.assigneeId : undefined;
+
+  const list = await db.query.lists.findFirst({
+    where: and(eq(lists.projectId, project.id), isNull(lists.panelId)),
+  });
+  if (!list) {
+    return c.json({ error: 'Task not found' }, 404);
+  }
+
+  const result = await db.transaction(async (tx) => {
+    const spaceMemberIds = tx
+      .select({ id: members.id })
+      .from(members)
+      .where(eq(members.projectId, project.id));
+    if (assigneeId) {
+      const [recipient] = await tx
+        .select({ id: members.id })
+        .from(members)
+        .where(and(eq(members.projectId, project.id), eq(members.id, assigneeId)))
+        .for('key share');
+      if (!recipient) return { error: 'Member not found', status: 404 } as const;
+    }
+    const [existing] = await tx
+      .select()
+      .from(items)
+      .where(
+        and(
+          eq(items.id, taskId),
+          eq(items.projectId, project.id),
+          eq(items.listId, list.id),
+          eq(items.checked, false),
+          isNull(items.deletedAt),
+          or(isNull(items.assignedTo), inArray(items.assignedTo, spaceMemberIds)),
+        ),
+      )
+      .for('no key update');
+    if (!existing) return { error: 'Task not found', status: 404 } as const;
+    if (assigneeId && existing.assignedTo) {
+      return { error: 'Task already claimed', status: 409 } as const;
+    }
+    const updates =
+      'scheduledAt' in patch
+        ? scheduleUpdates(existing, patch.scheduledAt)
+        : 'title' in patch
+          ? { text: patch.title }
+          : { assignedTo: patch.assigneeId };
+    if (!updates) return { error: 'repeat_requires_remind_at', status: 409 } as const;
+    const [item] = await tx.update(items).set(updates).where(eq(items.id, taskId)).returning();
+    if ('scheduledAt' in patch) return { item, activityEntry: null };
+    const activityEntry = await recordActivity(tx, {
+      projectId: project.id,
+      memberId: member.id,
+      action: assigneeId ? 'item.assigned' : 'item.updated',
+      targetType: 'item',
+      targetId: taskId,
+      meta: { text: item.text, source: 'sp', ...(assigneeId && { assignedTo: assigneeId }) },
+    });
+    if (assigneeId && assigneeId !== member.id) {
+      await queueAssignmentNotification(tx, taskId, assigneeId);
+    }
+    return { item, activityEntry };
+  });
+  if ('error' in result) {
+    return c.json({ error: result.error }, result.status);
+  }
+
+  const { item, activityEntry } = result;
+  void sseManager.broadcast(project.id, 'item.updated', {
+    item: serializeItem(item),
+    memberId: member.id,
+  });
+  if (activityEntry) {
+    void sseManager.broadcast(project.id, 'activity', { entry: activityEntry });
+  }
+  return c.json({ task: serializeSPTask(item, list, project, appOrigin()) });
 });
 
 // GET /api/integration/claimable-tasks - The claim pool: unassigned, not-done,
