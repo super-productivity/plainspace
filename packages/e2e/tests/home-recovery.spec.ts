@@ -20,8 +20,7 @@ test('open an existing Space from Home by pasting its link', async ({ page }) =>
   await page.getByTestId('space-link-input').fill(`/${project.slug}`);
   await page.getByTestId('open-space-button').click();
 
-  // No identity yet, so the Space redirects to its join/open-by-email entrypoint.
-  await expect(page).toHaveURL(new RegExp(`/${project.slug}/join$`));
+  await expect(page.getByRole('heading', { name: 'Sign in to Pasted Space' })).toBeVisible();
 });
 
 // "Open your Spaces by email" emails the address owner the list of Spaces. In
@@ -82,7 +81,12 @@ test('opening a magic recovery link signs the owner in', async ({ page }) => {
   expect(match?.code).toBeTruthy();
 
   const emailB64 = Buffer.from(email, 'utf8').toString('base64url');
-  await page.goto(`/${project.slug}#login=${match!.code}.${emailB64}`);
+  await page.goto('/');
+  await page.getByTestId('show-open-button').click();
+  await page
+    .getByTestId('space-link-input')
+    .fill(`/${project.slug}#login=${match!.code}.${emailB64}`);
+  await page.getByTestId('open-space-button').click();
 
   // Signed straight into the Space — no join/recover redirect.
   await expect(page.getByTestId('project-name')).toHaveText('Magic Space');

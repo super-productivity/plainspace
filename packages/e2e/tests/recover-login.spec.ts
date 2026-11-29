@@ -1,22 +1,37 @@
 import { test, expect } from '@playwright/test';
-import { createProjectViaApi, joinProjectViaApi, verifyMemberViaApi } from '../helpers/api';
+import {
+  apiRequest,
+  createProjectViaApi,
+  joinProjectViaApi,
+  verifyMemberViaApi,
+} from '../helpers/api';
 import { projectStorageKey, seedIdentity, seedPlainspaceEmail } from '../helpers/fixtures';
 
 const API_BASE = `http://localhost:${process.env.E2E_API_PORT ?? '3000'}/api`;
 
-test('verified person opens a Space by email on a clean browser', async ({ page }) => {
-  const result = await createProjectViaApi('Recover Space', 'Owner', 'creator@test.local');
-  const { project, token } = result;
-  await verifyMemberViaApi(project.slug, token, 'creator@test.local');
+test('creator opens the Space from Super Productivity in a fresh browser', async ({ page }) => {
+  const email = `sp-creator-${Date.now()}@test.local`;
+  const { devCode } = await apiRequest<{ devCode: string }>('/auth/request-creation-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email }),
+  });
+  const { project, member } = await apiRequest<{
+    project: { slug: string };
+    member: { id: string };
+  }>('/projects', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, code: devCode, name: 'Recover Space', displayName: 'Maya' }),
+  });
 
-  // Clean browser: no identity in localStorage. Go to join page.
-  await page.goto(`/${project.slug}/join`);
-
-  // Start open-by-email
-  await page.getByTestId('recover-link').click();
+  // The app opens the ordinary Space URL in a separate browser.
+  await page.goto(`/${project.slug}`);
+  await expect(page.getByTestId('recover-email-input')).toBeVisible();
+  await expect(page.getByTestId('join-display-name-input')).toHaveCount(0);
 
   // Enter email and request a code
-  await page.getByTestId('recover-email-input').fill('creator@test.local');
+  await page.getByTestId('recover-email-input').fill(email);
   await page.getByTestId('recover-email-button').click();
 
   // Dev code is autofilled into the input
@@ -31,7 +46,65 @@ test('verified person opens a Space by email on a clean browser', async ({ page 
   await expect(page.getByTestId('project-name')).toHaveText('Recover Space');
   await expect
     .poll(() => page.evaluate(() => localStorage.getItem('spaces:plainspaceEmail')))
-    .toBe('creator@test.local');
+    .toBe(email);
+  await page.reload();
+  await expect(page.getByTestId('project-name')).toHaveText('Recover Space');
+  const identity = await page.evaluate(
+    (key) => localStorage.getItem(key),
+    projectStorageKey(project.slug),
+  );
+  expect(JSON.parse(identity!).memberId).toBe(member.id);
+  await page.getByTestId('presence-bar').click();
+  await expect(page.getByTestId('member-row')).toHaveCount(1);
+  await expect(page.getByTestId('member-row')).toContainText('Maya');
+});
+
+test('following the email link also opens the waiting sign-in tab', async ({ page, context }) => {
+  const email = `two-tabs-${Date.now()}@test.local`;
+  const { project, token, member } = await createProjectViaApi('Two tabs', 'Maya', email);
+  await verifyMemberViaApi(project.slug, token, email);
+  await page.goto(`/${project.slug}`);
+  await page.getByLabel('Your email').fill(email);
+  await page.getByRole('button', { name: 'Email me a sign-in link' }).click();
+  const codeField = page.getByLabel('6-digit code');
+  await expect(codeField).toHaveValue(/^\d{6}$/);
+  const code = await codeField.inputValue();
+  const otherWaiter = await context.newPage();
+  await otherWaiter.goto(`/${project.slug}`);
+  await otherWaiter.getByLabel('Your email').fill('another-member@test.local');
+  await otherWaiter.getByRole('button', { name: 'Email me a sign-in link' }).click();
+  await expect(otherWaiter.getByLabel('6-digit code')).toBeVisible();
+
+  const emailTab = await context.newPage();
+  const link = `/${project.slug}#login=${code}.${Buffer.from(email).toString('base64url')}`;
+  await emailTab.goto(link);
+  await expect(emailTab.getByTestId('project-name')).toHaveText('Two tabs');
+  await expect(page.getByTestId('project-name')).toHaveText('Two tabs');
+  const identity = await page.evaluate(
+    (key) => localStorage.getItem(key),
+    projectStorageKey(project.slug),
+  );
+  expect(JSON.parse(identity!).memberId).toBe(member.id);
+  await expect(otherWaiter.getByLabel('6-digit code')).toBeVisible();
+});
+
+test('a failed sign-in link keeps the current browser membership until explicitly chosen', async ({
+  page,
+}) => {
+  const ownerEmail = `link-owner-${Date.now()}@test.local`;
+  const { project } = await createProjectViaApi('Shared browser', 'Owner', ownerEmail);
+  const guest = await joinProjectViaApi(project.slug, 'Guest');
+  await page.goto('/');
+  await seedIdentity(page, project.slug, guest.token, guest.member.id);
+  await seedPlainspaceEmail(page, 'guest@test.local');
+  await page.goto(`/${project.slug}#login=000000.${Buffer.from(ownerEmail).toString('base64url')}`);
+  await expect(page.getByRole('alert')).toContainText('expired or was already used');
+  await expect(page.getByLabel('Your email')).toHaveValue(ownerEmail);
+  expect(await page.evaluate(() => localStorage.getItem('spaces:plainspaceEmail'))).toBe(
+    'guest@test.local',
+  );
+  await page.getByRole('button', { name: 'Continue with this browser’s current sign-in' }).click();
+  await expect(page.getByTestId('project-name')).toHaveText('Shared browser');
 });
 
 test('recovering into one Space reopens every Space sharing the email', async ({ page }) => {

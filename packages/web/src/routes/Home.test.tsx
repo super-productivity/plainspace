@@ -324,31 +324,38 @@ describe('Home — open your Spaces by email', () => {
 });
 
 describe('Home — open a Space link', () => {
-  it('navigates to the slug parsed from a pasted link', () => {
+  it.each([
+    ['/abc123', '/abc123'],
+    ['/abc123/join', '/abc123/join'],
+    ['/abc123/join?recover=1', '/abc123'],
+  ])('opens the pasted Space path %s', (path, destination) => {
     render(() => <Home />);
     fireEvent.click(screen.getByTestId('show-open-button'));
 
     expect(screen.getByTestId('space-link-input').getAttribute('autocomplete')).toBe('off');
-    fill('space-link-input', 'https://plainspace.org/abc123');
+    fill('space-link-input', `https://plainspace.org${path}`);
     fireEvent.submit(screen.getByTestId('open-space-form'));
 
-    expect(navigate).toHaveBeenCalledWith('/abc123');
+    expect(navigate).toHaveBeenCalledWith(destination);
   });
 
-  it('shows an error and does not navigate when the link has no slug', () => {
-    render(() => <Home />);
-    fireEvent.click(screen.getByTestId('show-open-button'));
+  it.each(['https://plainspace.org/', 'mailto:someone@example.com'])(
+    'rejects an invalid Space link %s',
+    (link) => {
+      render(() => <Home />);
+      fireEvent.click(screen.getByTestId('show-open-button'));
 
-    fill('space-link-input', 'https://plainspace.org/');
-    fireEvent.submit(screen.getByTestId('open-space-form'));
+      fill('space-link-input', link);
+      fireEvent.submit(screen.getByTestId('open-space-form'));
 
-    expect(navigate).not.toHaveBeenCalled();
-    const input = screen.getByTestId('space-link-input');
-    const alert = screen.getByRole('alert');
-    expect(alert.textContent).toMatch(/Enter a Space link/);
-    expect(input.getAttribute('aria-invalid')).toBe('true');
-    expect(input.getAttribute('aria-describedby')).toContain(alert.id);
-  });
+      expect(navigate).not.toHaveBeenCalled();
+      const input = screen.getByTestId('space-link-input');
+      const alert = screen.getByRole('alert');
+      expect(alert.textContent).toMatch(/Enter a Space link/);
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+      expect(input.getAttribute('aria-describedby')).toContain(alert.id);
+    },
+  );
 });
 
 describe('Home — known Spaces', () => {

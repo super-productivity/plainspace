@@ -1,13 +1,16 @@
-import { createEffect, createSignal, onMount, Show } from 'solid-js';
-import { useNavigate, useParams, useSearchParams } from '@solidjs/router';
+import { createEffect, createSignal, onCleanup, onMount, Show } from 'solid-js';
+import { useLocation, useNavigate, useParams, useSearchParams } from '@solidjs/router';
+import { createCodeResendTimer } from '../lib/code-resend-timer';
 import { api, ApiError } from '../lib/api';
 import { useDocumentTitle } from '../lib/document-title';
 import {
+  getMemberId,
   getPlainspaceEmail,
   hasIdentity,
   saveIdentity,
   savePlainspaceEmail,
   saveVerifiedWitnessSlug,
+  SIGN_IN_CHANNEL,
 } from '../lib/identity';
 import { Button, FormCard, LegalNotice, TextField } from '../components/ui';
 import NotFound from './NotFound';
@@ -19,15 +22,21 @@ export default function Join() {
   const params = useParams<{ slug: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
+  const failedLink = useLocation<{ failedLink?: { email: string; message: string } }>().state
+    ?.failedLink;
   const [displayName, setDisplayName] = createSignal('');
-  const [recoverEmail, setRecoverEmail] = createSignal(getPlainspaceEmail());
+  const [recoverEmail, setRecoverEmail] = createSignal(failedLink?.email ?? getPlainspaceEmail());
   const [recoverCode, setRecoverCode] = createSignal('');
   const [devCode, setDevCode] = createSignal<string | undefined>(undefined);
-  const [submitting, setSubmitting] = createSignal(false);
-  const [error, setError] = createSignal('');
+  const [pending, setPending] = createSignal<'join' | 'send' | 'verify'>();
+  const submitting = () => pending() !== undefined;
+  const [error, setError] = createSignal(failedLink?.message ?? '');
   const [codeError, setCodeError] = createSignal('');
-  const [info, setInfo] = createSignal('');
-  const [mode, setMode] = createSignal<Mode>('join');
+  const [sentTo, setSentTo] = createSignal('');
+  const resend = createCodeResendTimer();
+  const hasRecentCode = () =>
+    !!resend.wait() && sentTo().toLowerCase() === recoverEmail().trim().toLowerCase();
+  const [mode, setMode] = createSignal<Mode>(searchParams.recover ? 'recover-email' : 'join');
   const [projectInfo, setProjectInfo] = createSignal<{ name: string; sharingMode: string } | null>(
     null,
   );
@@ -36,26 +45,25 @@ export default function Join() {
   let displayNameInput: HTMLInputElement | undefined;
   let recoverEmailInput: HTMLInputElement | undefined;
   let recoverCodeInput: HTMLInputElement | undefined;
-  let pageHeading: HTMLHeadingElement | undefined;
+  let signInHeading: HTMLHeadingElement | undefined;
+  let firstView = true;
 
   useDocumentTitle(() => {
-    const projectName = projectInfo()?.name;
-    return projectName ? `Join ${projectName} — Plainspace` : 'Join a Space — Plainspace';
+    const action = mode() === 'join' ? 'Join' : 'Sign in to';
+    return `${action} ${projectInfo()?.name || 'a Space'} — Plainspace`;
   });
 
   onMount(async () => {
     // Already a member in this browser — likely re-opened the join link.
     // Skip the join form so the user doesn't accidentally create a duplicate.
-    if (hasIdentity(params.slug)) {
+    if (!failedLink && hasIdentity(params.slug)) {
       navigate(`/${params.slug}`, { replace: true });
       return;
     }
     try {
       const projectData = await api.getProjectInfo(params.slug);
       setProjectInfo(projectData);
-      // Deep link from "Your Spaces" for a Space this device has no token for:
-      // jump straight to open-by-email (email prefilled) instead of the join form.
-      if (searchParams.recover) startRecover();
+      if (projectData.sharingMode === 'private') setMode('recover-email');
     } catch (err) {
       // A dead or mistyped link gets the 404 page, not a join form that can
       // never succeed; only transient failures keep the form usable.
@@ -70,49 +78,51 @@ export default function Join() {
   createEffect(() => {
     if (loading() || notFound()) return;
     const activeMode = mode();
-    if (activeMode === 'recover-email') recoverEmailInput?.focus();
+    if (activeMode === 'recover-email') (firstView ? signInHeading : recoverEmailInput)?.focus();
     else if (activeMode === 'recover-verify') recoverCodeInput?.focus();
-    else (isPrivate() ? pageHeading : displayNameInput)?.focus();
+    else displayNameInput?.focus();
+    firstView = false;
   });
 
   function startRecover() {
     setError('');
     setCodeError('');
-    setInfo('');
     if (!recoverEmail().trim()) setRecoverEmail(getPlainspaceEmail());
-    setRecoverCode('');
-    setDevCode(undefined);
     setMode('recover-email');
   }
 
   function backToJoin() {
     setError('');
     setCodeError('');
-    setInfo('');
     setMode('join');
   }
 
   function goToSpace() {
-    navigate(`/${params.slug}`);
+    navigate(`/${params.slug}`, { replace: true });
   }
 
-  function backToRecoverEmail() {
-    setError('');
-    setCodeError('');
-    setInfo('');
-    setRecoverCode('');
-    setDevCode(undefined);
-    setMode('recover-email');
-  }
+  // The email link usually opens in a second tab. Finish the waiting tab too.
+  createEffect(() => {
+    if (mode() !== 'recover-verify' || !window.BroadcastChannel) return;
+    const channel = new BroadcastChannel(SIGN_IN_CHANNEL);
+    channel.onmessage = ({ data }) => {
+      if (
+        data?.slug === params.slug &&
+        data.email === sentTo().toLowerCase() &&
+        data.memberId === getMemberId(params.slug)
+      )
+        goToSpace();
+    };
+    onCleanup(() => channel.close());
+  });
 
   async function handleSubmit(e: Event) {
     e.preventDefault();
-    if (!displayName().trim()) return;
+    if (submitting() || !displayName().trim()) return;
 
-    setSubmitting(true);
+    setPending('join');
     setError('');
     setCodeError('');
-    setInfo('');
 
     try {
       const result = await api.joinProject(params.slug, {
@@ -122,51 +132,57 @@ export default function Join() {
       goToSpace();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to join Space');
-      setSubmitting(false);
+      setPending(undefined);
     }
   }
 
-  async function handleRecoverRequest(e: Event) {
-    e.preventDefault();
+  async function requestCode() {
     const email = recoverEmail().trim();
-    if (!email) return;
-
-    setSubmitting(true);
+    if (!email || submitting()) return;
     setError('');
-    setInfo('');
+    if (hasRecentCode()) {
+      setMode('recover-verify');
+      return;
+    }
+
+    setPending('send');
 
     try {
       const res = await api.requestLoginCode(params.slug, { email });
       setDevCode(res.devCode);
-      if (res.devCode) setRecoverCode(res.devCode);
-      setInfo(`If this email is connected to this Space, check ${email} for a code.`);
-      setMode('recover-verify');
+      setRecoverCode(res.devCode ?? '');
+      setCodeError('');
+      setSentTo(email);
+      resend.start();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Failed to request code');
+      return;
     } finally {
-      setSubmitting(false);
+      setPending(undefined);
     }
+    if (mode() === 'recover-verify') recoverCodeInput?.focus();
+    else setMode('recover-verify');
   }
 
   async function handleRecoverVerify(e: Event) {
     e.preventDefault();
+    if (submitting()) return;
     if (!/^\d{6}$/.test(recoverCode())) {
       setError('');
       setCodeError('Enter the 6-digit code we emailed you.');
       return;
     }
 
-    setSubmitting(true);
+    setPending('verify');
     setError('');
     setCodeError('');
-    setInfo('');
 
     try {
       const result = await api.verifyLoginCode(params.slug, {
-        email: recoverEmail().trim(),
+        email: sentTo(),
         code: recoverCode(),
       });
-      savePlainspaceEmail(recoverEmail().trim());
+      savePlainspaceEmail(sentTo());
       // This Space's verified token can now prove the email for new Spaces.
       saveVerifiedWitnessSlug(params.slug);
       saveIdentity(params.slug, result.token, result.member.id, projectInfo()?.name);
@@ -175,20 +191,20 @@ export default function Join() {
       for (const space of result.otherSpaces) {
         saveIdentity(space.slug, space.token, space.memberId, space.name);
       }
-      navigate(`/${params.slug}`);
+      goToSpace();
     } catch (err) {
       // 400 is the "Invalid or expired code" branch of verify-login-code
       // (server routes/auth.ts); 429/422 are operational and stay global.
       // Note Connect's equivalent uses 401 — a different server route.
       if (err instanceof ApiError && err.status === 400) setCodeError(err.message);
       else setError(err instanceof ApiError ? err.message : 'Failed to open Space');
-      setSubmitting(false);
+      setPending(undefined);
     }
   }
 
   return (
     <Show when={!notFound()} fallback={<NotFound />}>
-      <main class={styles.container}>
+      <main class={`${styles.container} ${styles.spaceEntry}`}>
         <Show
           when={!loading()}
           // No aria-busy on this live region: it would tell AT to withhold the
@@ -201,96 +217,78 @@ export default function Join() {
           }
         >
           <Show when={mode() === 'join'}>
-            <Show
-              when={isPrivate()}
-              fallback={
-                <>
-                  <div class={styles.hero}>
-                    <h1 class={styles.title}>Join {projectInfo()?.name || 'Space'}</h1>
-                    <p class={styles.subtitle}>
-                      Choose the name people will see. You can add an email later if you want a way
-                      back in.
-                    </p>
-                  </div>
-
-                  <FormCard
-                    onSubmit={handleSubmit}
-                    aria-busy={submitting() ? 'true' : undefined}
-                    data-testid="join-form"
-                  >
-                    <TextField
-                      id="display-name"
-                      label="Your display name"
-                      type="text"
-                      autocomplete="name"
-                      placeholder="e.g. Anna"
-                      value={displayName()}
-                      onInput={(e) => setDisplayName(e.currentTarget.value)}
-                      maxLength={40}
-                      required
-                      ref={(element) => (displayNameInput = element)}
-                      data-testid="join-display-name-input"
-                    />
-
-                    {error() && (
-                      <p class={styles.error} role="alert">
-                        {error()}
-                      </p>
-                    )}
-
-                    <LegalNotice action="joining this Space" />
-
-                    <Button
-                      class={styles.submit}
-                      type="submit"
-                      disabled={submitting() || !displayName().trim()}
-                      data-testid="join-button"
-                    >
-                      {submitting() ? 'Joining...' : 'Join Space'}
-                    </Button>
-
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      onClick={startRecover}
-                      data-testid="recover-link"
-                    >
-                      Already joined? Open by email
-                    </Button>
-                  </FormCard>
-                </>
-              }
-            >
-              <div class={styles.hero}>
-                <h1 ref={(element) => (pageHeading = element)} class={styles.title} tabindex="-1">
-                  {projectInfo()?.name || 'Space'}
-                </h1>
-                <p class={styles.subtitle}>Joining is off for this Space.</p>
-                <p class={styles.subtitle} style={{ 'margin-top': '8px' }}>
-                  Already in it? Open by email.
-                </p>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  onClick={startRecover}
-                  data-testid="recover-link"
-                >
-                  Open by email
-                </Button>
-              </div>
-            </Show>
-          </Show>
-
-          <Show when={mode() === 'recover-email'}>
             <div class={styles.hero}>
-              <h1 class={styles.title}>Open {projectInfo()?.name || 'this Space'} by email</h1>
+              <h1 class={styles.title}>Join {projectInfo()?.name || 'Space'}</h1>
               <p class={styles.subtitle}>
-                Use the email you added to this Space. We'll send you a 6-digit code.
+                Choose the name people will see. You can add an email later if you want a way back
+                in.
               </p>
             </div>
 
             <FormCard
-              onSubmit={handleRecoverRequest}
+              onSubmit={handleSubmit}
+              aria-busy={submitting() ? 'true' : undefined}
+              data-testid="join-form"
+            >
+              <TextField
+                id="display-name"
+                label="Your display name"
+                type="text"
+                autocomplete="name"
+                placeholder="e.g. Anna"
+                value={displayName()}
+                onInput={(e) => setDisplayName(e.currentTarget.value)}
+                maxLength={40}
+                required
+                ref={(element) => (displayNameInput = element)}
+                data-testid="join-display-name-input"
+              />
+
+              {error() && (
+                <p class={styles.error} role="alert">
+                  {error()}
+                </p>
+              )}
+
+              <LegalNotice action="joining this Space" />
+
+              <Button
+                class={styles.submit}
+                type="submit"
+                disabled={submitting() || !displayName().trim()}
+                data-testid="join-button"
+              >
+                {submitting() ? 'Joining...' : 'Join Space'}
+              </Button>
+
+              <Button
+                type="button"
+                variant="ghost"
+                disabled={submitting()}
+                onClick={startRecover}
+                data-testid="recover-link"
+              >
+                Already a member? Sign in by email
+              </Button>
+            </FormCard>
+          </Show>
+
+          <Show when={mode() === 'recover-email'}>
+            <div class={styles.hero}>
+              <h1 class={styles.title} ref={(el) => (signInHeading = el)} tabindex="-1">
+                Sign in to {isPrivate() ? 'this Space' : projectInfo()?.name || 'this Space'}
+              </h1>
+              <p class={styles.subtitle}>
+                Use the email you connected to this Space in Plainspace or Super Productivity to
+                keep your name and access.
+              </p>
+            </div>
+
+            <FormCard
+              onSubmit={(e) => {
+                e.preventDefault();
+                void requestCode();
+              }}
               aria-busy={submitting() ? 'true' : undefined}
               data-testid="recover-email-form"
             >
@@ -299,6 +297,7 @@ export default function Join() {
                 label="Your email"
                 type="email"
                 autocomplete="email"
+                readOnly={submitting()}
                 placeholder="e.g. you@example.com"
                 value={recoverEmail()}
                 onInput={(e) => setRecoverEmail(e.currentTarget.value)}
@@ -317,23 +316,44 @@ export default function Join() {
               <Button
                 class={styles.submit}
                 type="submit"
-                disabled={submitting() || !recoverEmail().trim()}
+                disabled={submitting()}
                 data-testid="recover-email-button"
               >
-                {submitting() ? 'Sending code…' : 'Send code'}
-              </Button>
-
-              <Button type="button" variant="ghost" onClick={backToJoin}>
-                Back
+                {submitting()
+                  ? 'Sending code…'
+                  : hasRecentCode()
+                    ? 'Enter your code'
+                    : 'Email me a sign-in link'}
               </Button>
             </FormCard>
+            <Show
+              when={!failedLink || !hasIdentity(params.slug)}
+              fallback={
+                <Button variant="ghost" onClick={goToSpace}>
+                  Continue with this browser’s current sign-in
+                </Button>
+              }
+            >
+              <Show
+                when={!isPrivate()}
+                fallback={<p class={styles.ctaNote}>Joining is off for this Space.</p>}
+              >
+                <div class={styles.entryAlternative}>
+                  <span>New to this Space?</span>
+                  <Button variant="ghost" disabled={submitting()} onClick={backToJoin}>
+                    Join with your name
+                  </Button>
+                </div>
+              </Show>
+            </Show>
           </Show>
 
           <Show when={mode() === 'recover-verify'}>
             <div class={styles.hero}>
-              <h1 class={styles.title}>Enter your code</h1>
+              <h1 class={styles.title}>Check your email</h1>
               <p class={styles.subtitle} role="status">
-                {info() || `Check ${recoverEmail()} for a 6-digit code.`}
+                If this email is connected to the Space, check <strong>{sentTo()}</strong>. Open the
+                sign-in link or enter the 6-digit code here.
               </p>
             </div>
 
@@ -344,17 +364,18 @@ export default function Join() {
             >
               <TextField
                 id="recover-code"
-                label="Email code"
+                label="6-digit code"
                 type="text"
                 inputMode="numeric"
+                readOnly={submitting()}
                 autocomplete="one-time-code"
                 placeholder="123456"
                 value={recoverCode()}
                 onInput={(e) => {
-                  setRecoverCode(e.currentTarget.value.replace(/\D/g, '').slice(0, 6));
+                  e.currentTarget.value = e.currentTarget.value.replace(/\D/g, '').slice(0, 6);
+                  setRecoverCode(e.currentTarget.value);
                   setCodeError('');
                 }}
-                maxLength={6}
                 required
                 ref={(element) => (recoverCodeInput = element)}
                 data-testid="recover-code-input"
@@ -374,12 +395,25 @@ export default function Join() {
                 disabled={submitting() || recoverCode().length !== 6}
                 data-testid="recover-verify-button"
               >
-                {submitting() ? 'Opening…' : 'Open Space'}
+                {pending() === 'verify' ? 'Opening…' : 'Open Space'}
               </Button>
 
-              <Button type="button" variant="ghost" onClick={backToRecoverEmail}>
-                Back
-              </Button>
+              <div class={styles.codeActions}>
+                <Button
+                  variant="ghost"
+                  disabled={submitting() || !!resend.wait()}
+                  onClick={requestCode}
+                >
+                  {pending() === 'send'
+                    ? 'Sending…'
+                    : resend.wait()
+                      ? `Resend in ${resend.wait()}`
+                      : 'Resend code'}
+                </Button>
+                <Button variant="ghost" disabled={submitting()} onClick={startRecover}>
+                  Change email
+                </Button>
+              </div>
             </FormCard>
           </Show>
         </Show>

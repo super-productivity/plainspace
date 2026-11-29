@@ -45,7 +45,7 @@ test('add your email to a joined Space in one click', async ({ page }) => {
 
   // A brand-new Space the browser has no identity in yet.
   const second = await createProjectViaApi('Shared Space', 'Owner');
-  await page.goto(`/${second.project.slug}`);
+  await page.goto(`/${second.project.slug}/join`);
   await expect(page).toHaveURL(new RegExp(`/${second.project.slug}/join`));
   await page.getByTestId('join-display-name-input').fill('Guest');
   await page.getByTestId('join-button').click();

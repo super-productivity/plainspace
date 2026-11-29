@@ -1,4 +1,4 @@
-import { getToken, getMemberId, getPlainspaceEmail, clearIdentity } from './identity';
+import { getToken, getMemberId, clearIdentity } from './identity';
 import { clearPushSubscription } from './push';
 import { createSSEParser } from './sse-parser';
 import type { SSEEvent } from '@plainspace/shared';
@@ -191,16 +191,14 @@ function scheduleReconnect(slug: string) {
 // Shared recovery for "this device's token is no longer valid" (member
 // removed, merged away, identity cleared) — the single place that clears
 // credentials and redirects, whether the 401 came from the stream or a
-// project load. With a saved email, land in recover mode (email prefilled)
-// instead of the join-as-new form, which would create a duplicate member.
+// project load. Offer existing-member sign-in even if this device forgot the email.
 export function handleUnauthorized(slug: string) {
   setConnected(false);
   void clearPushSubscription(slug);
   clearIdentity(slug);
-  const recover = getPlainspaceEmail() ? '?recover=1' : '';
   // replace, not assign: Back must not return to the broken /{slug} URL,
   // which would just 401-redirect here again.
-  window.location.replace(`/${slug}/join${recover}`);
+  window.location.replace(`/${slug}/join?recover=1`);
 }
 
 function openStream(slug: string): void {

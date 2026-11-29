@@ -11,6 +11,7 @@ import {
   saveIdentity,
   setLastOpenSpace,
   updateIdentityName,
+  SIGN_IN_CHANNEL,
 } from '../lib/identity';
 import { createMemberId } from '../lib/member-identity';
 import { byPosition } from '../lib/reorder';
@@ -304,25 +305,42 @@ export default function Project() {
         // sharing the verified email (verify-login-code rotates them all). On
         // an expired/used/invalid code, fall through to the normal recover path.
         if (loginLink) {
-          // Remember the email regardless of outcome so a failed/expired code
-          // still lands on the recover form with the address prefilled.
-          savePlainspaceEmail(loginLink.email);
           try {
             const res = await api.verifyLoginCode(slug, loginLink);
+            if (controller.signal.aborted) return;
+            savePlainspaceEmail(loginLink.email);
             saveIdentity(slug, res.token, res.member.id);
             for (const s of res.otherSpaces) saveIdentity(s.slug, s.token, s.memberId, s.name);
             saveVerifiedWitnessSlug(slug);
-          } catch {
-            // expired/used/invalid — fall through to the recover form below.
+            if (window.BroadcastChannel) {
+              const channel = new BroadcastChannel(SIGN_IN_CHANNEL);
+              channel.postMessage({
+                slug,
+                email: loginLink.email.toLowerCase(),
+                memberId: res.member.id,
+              });
+              channel.close();
+            }
+          } catch (err) {
+            if (controller.signal.aborted) return;
+            const message =
+              err instanceof ApiError && err.status === 400
+                ? 'This sign-in link has expired or was already used. You can request a new one two minutes after your last email.'
+                : err instanceof ApiError && err.status === 429
+                  ? 'Too many sign-in attempts. Please try again later.'
+                  : 'We couldn’t verify this sign-in link. Check your connection and try again.';
+            navigate(`/${slug}/join?recover=1`, {
+              replace: true,
+              state: { failedLink: { email: loginLink.email, message } },
+            });
+            return;
           }
         }
 
         if (!hasIdentity(slug)) {
-          // Only a failed/expired magic link lands on the recover form (email
-          // prefilled). A plain no-identity visit goes to the normal join form,
-          // even when a global email is remembered — otherwise returning users
-          // joining a new Space get the recover flow instead of joining.
-          navigate(`/${slug}/join${loginLink ? '?recover=1' : ''}`, { replace: true });
+          // Apps open the ordinary Space URL for existing members. Explicit
+          // /join invitations still start with the new-member form.
+          navigate(`/${slug}/join?recover=1`, { replace: true });
           return;
         }
 

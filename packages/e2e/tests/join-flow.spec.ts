@@ -18,7 +18,8 @@ test('join a project via link', async ({ page }) => {
   // Should redirect to join page
   await expect(page).toHaveURL(new RegExp(`/${slug}/join`));
 
-  // Fill in name and join
+  // An invitee following a plain Space URL can choose to join.
+  await page.getByRole('button', { name: 'Join with your name' }).click();
   await page.getByTestId('join-display-name-input').fill('Bob');
   await page.getByTestId('join-button').click();
 
@@ -43,7 +44,7 @@ test('add an email from the in-Space prompt', async ({ page }) => {
   const result = await createProjectViaApi('Trip Planning', 'Alice');
   const slug = result.project.slug;
 
-  await page.goto(`/${slug}`);
+  await page.goto(`/${slug}/join`);
   await expect(page).toHaveURL(new RegExp(`/${slug}/join`));
 
   await page.getByTestId('join-display-name-input').fill('Bob');
@@ -87,7 +88,7 @@ test('saved email prefills join and in-Space email forms', async ({ page }) => {
   await page.getByTestId('recover-link').click();
   await expect(page.getByTestId('recover-email-input')).toHaveValue(savedEmail);
 
-  await page.getByRole('button', { name: 'Back' }).click();
+  await page.getByRole('button', { name: 'Join with your name' }).click();
   await page.getByTestId('join-display-name-input').fill('Bob');
   await page.getByTestId('join-button').click();
 

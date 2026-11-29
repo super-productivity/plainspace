@@ -172,14 +172,14 @@ describe('reconnect with backoff and resync', () => {
 });
 
 describe('unauthorized recovery', () => {
-  it('clears the stored identity and redirects to /join on a 401', async () => {
+  it('clears the stored identity and offers sign-in on a 401 even without a remembered email', async () => {
     seedIdentity();
     fetchMock.mockResolvedValueOnce({ status: 401, ok: false, body: null } as unknown as Response);
     connectSSE(SLUG);
     await flush();
 
     expect(localStorage.getItem(IDENTITY_KEY)).toBeNull();
-    expect(locationReplace).toHaveBeenCalledWith(`/${SLUG}/join`);
+    expect(locationReplace).toHaveBeenCalledWith(`/${SLUG}/join?recover=1`);
     expect(state.connected).toBe(false);
   });
 
@@ -207,7 +207,7 @@ describe('unauthorized recovery', () => {
     await vi.advanceTimersByTimeAsync(1000);
     await flush();
     expect(fetchMock).toHaveBeenCalledTimes(1); // no tokenless retry loop
-    expect(locationReplace).toHaveBeenCalledWith(`/${SLUG}/join`);
+    expect(locationReplace).toHaveBeenCalledWith(`/${SLUG}/join?recover=1`);
   });
 });
 

@@ -12,6 +12,7 @@ export interface KnownSpace {
 }
 
 const STORAGE_PREFIX = 'spaces:projects:';
+export const SIGN_IN_CHANNEL = 'plainspace:email-sign-in';
 const LAST_OPEN_SPACE_KEY = 'spaces:lastOpenSpace';
 const PLAINSPACE_EMAIL_KEY = 'spaces:plainspaceEmail';
 // A connect flow that reached the code step; the resolver restores straight to

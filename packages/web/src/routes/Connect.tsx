@@ -10,7 +10,8 @@ import {
 } from 'solid-js';
 import { useSearchParams } from '@solidjs/router';
 import type { ApiToken } from '@plainspace/shared';
-import { CODE_EXPIRY_MS, CODE_REQUEST_WINDOW_MS } from '@plainspace/shared';
+import { CODE_EXPIRY_MS } from '@plainspace/shared';
+import { createCodeResendTimer } from '../lib/code-resend-timer';
 import { api, ApiError } from '../lib/api';
 import { addToast } from '../lib/toast';
 import { copyText } from '../lib/clipboard';
@@ -107,7 +108,7 @@ export default function Connect() {
 
   const [howOpen, setHowOpen] = createSignal(false);
   const [safeOpen, setSafeOpen] = createSignal(false);
-  const [resendRemaining, setResendRemaining] = createSignal(0);
+  const resend = createCodeResendTimer();
   const [exitNote, setExitNote] = createSignal(false);
   const howBodyId = createUniqueId();
   const safeBodyId = createUniqueId();
@@ -116,7 +117,6 @@ export default function Connect() {
   let nameInput: HTMLInputElement | undefined;
   let codeInput: HTMLInputElement | undefined;
   let keyRef: HTMLElement | undefined;
-  let resendTimer: number | undefined;
   let copyTimer: ReturnType<typeof setTimeout> | undefined;
 
   useDocumentTitle(() => 'Connect Super Productivity — Plainspace');
@@ -130,24 +130,8 @@ export default function Connect() {
   });
 
   onCleanup(() => {
-    if (resendTimer) clearInterval(resendTimer);
     if (copyTimer) clearTimeout(copyTimer);
   });
-
-  function startResendCountdown(requestedAt: number) {
-    const until = requestedAt + CODE_REQUEST_WINDOW_MS;
-    const tick = () => {
-      const remaining = Math.max(0, Math.ceil((until - Date.now()) / 1000));
-      setResendRemaining(remaining);
-      if (remaining === 0 && resendTimer) {
-        clearInterval(resendTimer);
-        resendTimer = undefined;
-      }
-    };
-    if (resendTimer) clearInterval(resendTimer);
-    tick();
-    if (resendRemaining() > 0) resendTimer = window.setInterval(tick, 1000);
-  }
 
   function showConnected(info: ConnectedInfo) {
     setConnected(info);
@@ -183,7 +167,7 @@ export default function Connect() {
       // has a non-empty displayName (else it 422-loops — see PendingConnect).
       setName(pending.name ?? '');
       setSpaceName(pending.spaceName ?? '');
-      startResendCountdown(pending.requestedAt);
+      resend.start(pending.requestedAt);
       setState('verify');
       return;
     }
@@ -219,7 +203,7 @@ export default function Connect() {
       name: name().trim(),
       spaceName: spaceName().trim(),
     });
-    startResendCountdown(requestedAt);
+    resend.start(requestedAt);
     setState('verify');
   }
 
@@ -239,7 +223,7 @@ export default function Connect() {
   }
 
   async function handleResend() {
-    if (resendRemaining() > 0) return;
+    if (resend.wait()) return;
     setError('');
     setCodeError('');
     try {
@@ -247,7 +231,7 @@ export default function Connect() {
     } catch {
       // 429 (still cooling down): restart the countdown from the stored stamp.
       const p = getPendingConnect();
-      if (p) startResendCountdown(p.requestedAt);
+      if (p) resend.start(p.requestedAt);
       setError('Please wait a moment before requesting another code.');
     }
   }
@@ -676,13 +660,11 @@ export default function Connect() {
             <Button
               type="button"
               variant="ghost"
-              disabled={resendRemaining() > 0}
+              disabled={!!resend.wait()}
               onClick={handleResend}
               data-testid="connect-resend"
             >
-              {resendRemaining() > 0
-                ? `Resend in ${Math.floor(resendRemaining() / 60)}:${String(resendRemaining() % 60).padStart(2, '0')}`
-                : "Didn't get it? Resend"}
+              {resend.wait() ? `Resend in ${resend.wait()}` : "Didn't get it? Resend"}
             </Button>
             <p class={styles.note}>
               Still nothing? Check spam – some work mail servers delay it a minute or two.

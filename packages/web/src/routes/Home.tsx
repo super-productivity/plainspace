@@ -11,6 +11,7 @@ import {
   getProofToken,
   listKnownSpaces,
   parseClaim,
+  parseLoginLink,
   saveIdentity,
   savePlainspaceEmail,
   saveVerifiedWitnessSlug,
@@ -26,12 +27,8 @@ const LOGIN_EMAIL_COOLDOWN_MS = 30_000;
 type Step = 'details' | 'verify';
 type View = 'none' | 'choice' | 'login' | 'open' | 'create';
 
-// Accept a full Space link, a bare path, or just the slug, optionally carrying
-// a "#claim=<token>.<memberId>" hand-off fragment. Returns the slug plus any
-// claimed identity, or null if nothing slug-like is present.
-function parseSpaceLink(
-  raw: string,
-): { slug: string; claim: ReturnType<typeof parseClaim> } | null {
+// Resolve a link to a local route. Project consumes the two supported hand-off fragments.
+function parseSpaceLink(raw: string): string | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   let url: URL;
@@ -40,9 +37,11 @@ function parseSpaceLink(
   } catch {
     return null;
   }
-  const slug = url.pathname.split('/').filter(Boolean)[0];
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+  const [slug, action] = url.pathname.split('/').filter(Boolean);
   if (!slug) return null;
-  return { slug, claim: parseClaim(url.hash) };
+  if (parseLoginLink(url.hash) || parseClaim(url.hash)) return `/${slug}${url.hash}`;
+  return action === 'join' && !url.searchParams.get('recover') ? `/${slug}/join` : `/${slug}`;
 }
 
 export default function Home() {
@@ -174,8 +173,10 @@ export default function Home() {
       setLinkError('Enter a Space link, e.g. https://plainspace.org/abc123');
       return;
     }
-    if (parsed.claim) saveIdentity(parsed.slug, parsed.claim.token, parsed.claim.memberId);
-    navigate(`/${parsed.slug}`);
+    // Project reads and scrubs a hand-off fragment as it mounts. A document
+    // navigation makes the fragment available before that first render.
+    if (parsed.includes('#')) window.location.assign(parsed);
+    else navigate(parsed);
   }
 
   async function handleFindSpaces(e: Event) {

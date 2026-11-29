@@ -35,23 +35,48 @@ function escapeHtml(str: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function spaceSignInUrl(slug: string, email: string, code: string): string {
+  return `${APP_URL}/${slug}#login=${code}.${Buffer.from(email, 'utf8').toString('base64url')}`;
+}
+
 export async function sendVerificationCode(
   email: string,
   code: string,
   projectName: string,
+  loginSlug?: string,
 ): Promise<void> {
   const safeName = escapeHtml(projectName);
   const privacyUrl = `${APP_URL}/privacy`;
-  const subject = `Your verification code for "${projectName}"`;
-  const text = `Your Plainspace code is: ${code}\n\nThis code expires in 10 minutes.\n\nEnter this code in the Plainspace app to continue.\n\nPrivacy Policy: ${privacyUrl}`;
+  const link = loginSlug ? spaceSignInUrl(loginSlug, email, code) : undefined;
+  const expiry = link
+    ? "The link and code expire in 10 minutes and can only be used once. Don't forward this email."
+    : 'This code expires in 10 minutes.';
+  const subject = link
+    ? `Sign in to "${projectName}" on Plainspace`
+    : `Your verification code for "${projectName}"`;
+  const text = [
+    link &&
+      `Sign in to "${projectName}": ${link}\n\nOr enter the code in the browser where you started.`,
+    `Your Plainspace code is: ${code}`,
+    expiry,
+    !link && 'Enter this code in the Plainspace app to continue.',
+    `Privacy Policy: ${privacyUrl}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   const html = `
     <div style="font-family: -apple-system, sans-serif; max-width: 400px; margin: 0 auto;">
-      <h2 style="color: #1a1a1a;">Your Plainspace code</h2>
-      <p>Your verification code for <strong>${safeName}</strong> is:</p>
+      <h2 style="color: #1a1a1a;">${link ? `Sign in to ${safeName}` : 'Your Plainspace code'}</h2>
+      ${
+        link
+          ? `<p><a href="${escapeHtml(link)}">Open ${safeName} in Plainspace</a></p>
+      <p>Or enter this code in the browser where you started:</p>`
+          : `<p>Your verification code for <strong>${safeName}</strong> is:</p>`
+      }
       <div style="background: #f4f4f5; border-radius: 8px; padding: 16px; text-align: center; margin: 16px 0;">
         <span style="font-size: 32px; font-weight: bold; letter-spacing: 8px; color: #6c63ff;">${code}</span>
       </div>
-      <p style="color: #666; font-size: 14px;">This code expires in 10 minutes.</p>
+      <p style="color: #666; font-size: 14px;">${expiry}</p>
       <p style="color: #666; font-size: 12px;"><a href="${privacyUrl}">Privacy Policy</a></p>
     </div>
   `;
@@ -59,6 +84,7 @@ export async function sendVerificationCode(
   if (isDev) {
     console.log(`\n[EMAIL] To: ${email}`);
     console.log(`[EMAIL] Subject: ${subject}`);
+    if (link) console.log(`[EMAIL] Sign in: ${link}`);
     console.log(`[EMAIL] Code: ${code}\n`);
     return;
   }
@@ -77,10 +103,9 @@ export async function sendSpacesList(
   email: string,
   spaces: { slug: string; name: string; code: string }[],
 ): Promise<void> {
-  const emailParam = Buffer.from(email, 'utf8').toString('base64url');
   const links = spaces.map((s) => ({
     name: s.name,
-    url: `${APP_URL}/${s.slug}#login=${s.code}.${emailParam}`,
+    url: spaceSignInUrl(s.slug, email, s.code),
   }));
   const subject = 'Your Plainspace Spaces';
   const text =

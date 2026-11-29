@@ -123,7 +123,7 @@ authRoutes.post('/request-login-code', async (c) => {
     // letting an attacker enumerate membership. In dev, sendVerificationCode
     // is a console.log so this is effectively synchronous either way.
     const codeForSend = issuedCode;
-    void sendVerificationCode(email, codeForSend, project.name).catch(async (err) => {
+    void sendVerificationCode(email, codeForSend, project.name, project.slug).catch(async (err) => {
       console.error('Failed to send login code', { projectId: project.id, err });
       // Drop the row so the user isn't locked out for the rate-limit window
       // with a code they never received. Best-effort.

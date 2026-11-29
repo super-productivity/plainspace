@@ -31,5 +31,5 @@ test('unauthenticated user visiting project is redirected to join page', async (
 
   // Should redirect to join page
   await expect(page).toHaveURL(new RegExp(`/${project.slug}/join`), { timeout: 5000 });
-  await expect(page.getByTestId('join-display-name-input')).toBeVisible();
+  await expect(page.getByTestId('recover-email-input')).toBeVisible();
 });

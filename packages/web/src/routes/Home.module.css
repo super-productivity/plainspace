@@ -287,3 +287,26 @@
     display: none;
   }
 }
+
+.spaceEntry .title {
+  font-size: clamp(var(--text-2xl), 5vw, var(--text-3xl));
+  text-wrap: balance;
+}
+
+.spaceEntry .subtitle {
+  overflow-wrap: anywhere;
+}
+
+.entryAlternative,
+.codeActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-xs);
+}
+
+.entryAlternative {
+  margin-top: var(--space-md);
+  color: var(--color-text-secondary);
+}

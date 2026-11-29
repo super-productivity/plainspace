@@ -15,6 +15,7 @@ const { api, navigate, searchParams } = vi.hoisted(() => ({
 }));
 
 vi.mock('@solidjs/router', () => ({
+  useLocation: () => ({ state: null }),
   useParams: () => ({ slug: 'ghost-slug' }),
   useNavigate: () => navigate,
   useSearchParams: () => [searchParams.value, vi.fn()],
@@ -66,15 +67,20 @@ describe('Join', () => {
     );
   });
 
-  it('keeps the join form with an error on a non-404 failure', async () => {
-    api.getProjectInfo.mockRejectedValue(new ApiError(500, { error: 'boom' }));
+  it.each([false, true])(
+    'keeps joining available after a transient failure (sign-in first: %s)',
+    async (signInFirst) => {
+      if (signInFirst) searchParams.value = { recover: '1' };
+      api.getProjectInfo.mockRejectedValue(new ApiError(500, { error: 'boom' }));
 
-    render(() => <Join />);
+      render(() => <Join />);
 
-    expect(await screen.findByRole('alert')).toBeTruthy();
-    expect(screen.getByRole('alert').textContent).toMatch(/could not load this space/i);
-    expect(screen.getByTestId('join-form')).toBeTruthy();
-  });
+      expect(await screen.findByRole('alert')).toBeTruthy();
+      expect(screen.getByRole('alert').textContent).toMatch(/could not load this space/i);
+      if (signInFirst) fireEvent.click(screen.getByRole('button', { name: 'Join with your name' }));
+      expect(screen.getByTestId('join-form')).toBeTruthy();
+    },
+  );
 
   it('renders the join form for an existing open Space', async () => {
     api.getProjectInfo.mockResolvedValue({ name: 'Weekend', sharingMode: 'open' });
@@ -129,14 +135,69 @@ describe('Join', () => {
     expect(screen.getByRole('status').textContent).toMatch(/check jo@example.com/i);
   });
 
-  it('focuses recovery email after a query-driven recovery finishes loading', async () => {
+  it('focuses the sign-in heading on arrival so both entry paths precede the keyboard', async () => {
     searchParams.value = { recover: '1' };
     api.getProjectInfo.mockResolvedValue({ name: 'Weekend', sharingMode: 'open' });
 
     render(() => <Join />);
 
     await screen.findByTestId('recover-email-form');
-    expect(document.activeElement).toBe(screen.getByTestId('recover-email-input'));
+    expect(document.activeElement).toBe(
+      screen.getByRole('heading', { name: 'Sign in to Weekend' }),
+    );
+  });
+
+  it('keeps the submitted email fixed and lets the member return to a pending code', async () => {
+    searchParams.value = { recover: '1' };
+    api.getProjectInfo.mockResolvedValue({ name: 'Weekend', sharingMode: 'open' });
+    let finish!: () => void;
+    api.requestLoginCode.mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = () => resolve({ message: 'sent' });
+      }),
+    );
+    render(() => <Join />);
+    const email = await screen.findByLabelText<HTMLInputElement>('Your email');
+    fireEvent.input(email, { target: { value: 'owner@example.com' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Email me a sign-in link' }));
+    expect(email.readOnly).toBe(true);
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Join with your name' }).disabled,
+    ).toBe(true);
+    // Mobile keyboards decide whether to open at the instant the field receives focus.
+    let editableOnFocus = false;
+    document.addEventListener(
+      'focusin',
+      (event) => {
+        const input = event.target;
+        editableOnFocus =
+          input instanceof HTMLInputElement && input.id === 'recover-code' && !input.readOnly;
+      },
+      { once: true },
+    );
+    finish();
+    await screen.findByLabelText('6-digit code');
+    expect(editableOnFocus).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: /^Resend in/ }).disabled).toBe(
+      true,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Change email' }));
+    expect(screen.getByLabelText<HTMLInputElement>('Your email').value).toBe('owner@example.com');
+    fireEvent.click(screen.getByRole('button', { name: 'Enter your code' }));
+    expect(api.requestLoginCode).toHaveBeenCalledTimes(1);
+    const code = screen.getByLabelText<HTMLInputElement>('6-digit code');
+    fireEvent.input(code, { target: { value: '123 456' } });
+    expect(code.value).toBe('123456');
+    api.verifyLoginCode.mockRejectedValueOnce(
+      new ApiError(400, { error: 'Invalid or expired code' }),
+    );
+    fireEvent.click(screen.getByTestId('recover-verify-button'));
+    await screen.findByRole('alert');
+    expect(api.verifyLoginCode).toHaveBeenCalledWith('ghost-slug', {
+      email: 'owner@example.com',
+      code: '123456',
+    });
+    expect(screen.getByRole('status').textContent).toMatch(/if this email.*owner@example.com/i);
   });
 
   it('associates a verification error with the recovery code field', async () => {
