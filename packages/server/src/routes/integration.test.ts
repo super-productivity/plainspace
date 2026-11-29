@@ -11,7 +11,7 @@ import {
   itemUrl,
 } from '@plainspace/shared';
 import { createApp } from '../app.js';
-import { db } from '../db/connection.js';
+import { db, pgClient } from '../db/connection.js';
 import {
   activity,
   apiTokens,
@@ -27,7 +27,7 @@ import {
 import { hashToken } from '../lib/crypto.js';
 import { encryptedEmailFields } from '../lib/email-crypto.js';
 import { sseManager } from '../services/sse-manager.js';
-import { addItem, createProject } from '../../test/helpers.js';
+import { addItem, authedMember, createProject } from '../../test/helpers.js';
 import { CREATE_SPACE_LIFETIME_LIMIT, CREATE_TASK_LIMIT } from './integration.js';
 
 const app = createApp();
@@ -56,14 +56,14 @@ async function mintPat(email: string): Promise<string> {
 async function addScopedMember(
   projectId: string,
   email: string,
-  opts: { displayName?: string; tosVersion?: string } = {},
+  opts: { displayName?: string; tosVersion?: string; color?: string } = {},
 ): Promise<typeof members.$inferSelect> {
   const [row] = await db
     .insert(members)
     .values({
       projectId,
       displayName: opts.displayName ?? 'Tester',
-      color: MEMBER_COLORS[0],
+      color: opts.color ?? MEMBER_COLORS[0],
       avatarIndex: 0,
       ...encryptedEmailFields(email),
       emailVerified: true,
@@ -1149,7 +1149,10 @@ describe('GET /api/integration/spaces/:spaceId/team-tasks', () => {
       .set({ sharingMode: 'private' })
       .where(eq(projects.id, projectId))
       .returning();
-    const ann = await addScopedMember(projectId, uniqueEmail(), { displayName: 'Ann' });
+    const ann = await addScopedMember(projectId, uniqueEmail(), {
+      displayName: 'Ann',
+      color: MEMBER_COLORS[3],
+    });
     const free = await addItem(listId, projectId, { text: 'Free', position: 1 });
     const remindAt = new Date('2026-07-01T09:00:00.000Z');
     const assigned = await addItem(listId, projectId, {
@@ -1182,10 +1185,13 @@ describe('GET /api/integration/spaces/:spaceId/team-tasks', () => {
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({
         canEditTeamTasks: true,
+        canAssignUnclaimedTasks: true,
+        canScheduleTeamTasks: true,
         tasks: [
           {
             id: free.id,
             title: free.text,
+            scheduledAt: null,
             isRecurring: false,
             url: itemUrl(origin, slug, free.id),
             assignee: null,
@@ -1193,16 +1199,18 @@ describe('GET /api/integration/spaces/:spaceId/team-tasks', () => {
           {
             id: assigned.id,
             title: assigned.text,
+            scheduledAt: remindAt.toISOString(),
             isRecurring: true,
             url: itemUrl(origin, slug, assigned.id),
-            assignee: { id: ann.id, displayName: 'Ann' },
+            assignee: { id: ann.id, displayName: 'Ann', color: MEMBER_COLORS[3] },
           },
           {
             id: mine.id,
             title: mine.text,
+            scheduledAt: null,
             isRecurring: false,
             url: itemUrl(origin, slug, mine.id),
-            assignee: { id: memberId, displayName: 'Tester' },
+            assignee: { id: memberId, displayName: 'Tester', color: MEMBER_COLORS[0] },
           },
         ],
         assignedTaskIds: [mine.id, done.id, checklistTask.id],
@@ -1218,7 +1226,13 @@ describe('GET /api/integration/spaces/:spaceId/team-tasks', () => {
 
     const res = await authGet(`/api/integration/spaces/${projectId}/team-tasks`, token);
     expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ canEditTeamTasks: true, tasks: [], assignedTaskIds: [] });
+    expect(await res.json()).toEqual({
+      canEditTeamTasks: true,
+      canAssignUnclaimedTasks: true,
+      canScheduleTeamTasks: true,
+      tasks: [],
+      assignedTaskIds: [],
+    });
   });
 
   it('returns the same 404 for unknown Spaces and Spaces without verified current membership', async () => {
@@ -1320,6 +1334,165 @@ describe('POST and PATCH /api/integration/spaces/:spaceId/team-tasks', () => {
     broadcast.mockRestore();
   });
 
+  it('sets, changes and clears schedules without changing who owns the task', async () => {
+    const { projectId, listId, token } = await setupSpace();
+    const teammate = await addScopedMember(projectId, uniqueEmail());
+    const path = teamTasksPath(projectId);
+    for (const assignedTo of [null, teammate.id]) {
+      const original = await addItem(listId, projectId, { assignedTo });
+      for (const scheduledAt of ['2026-12-01T09:00:00Z', '2026-12-02T10:30:00+01:00', null]) {
+        const res = await authPatch(`${path}/${original.id}`, token, { scheduledAt });
+        expect(res.status).toBe(200);
+        const remindAt = scheduledAt ? new Date(scheduledAt) : null;
+        expect((await res.json()).task.scheduledAt).toEqual(remindAt?.toISOString() ?? null);
+        const [row] = await db.select().from(items).where(eq(items.id, original.id));
+        expect(row).toEqual({ ...original, remindAt, updatedAt: row.updatedAt });
+      }
+    }
+    expect(await db.select().from(assignmentNotifications)).toEqual([]);
+    expect(await db.select().from(activity)).toEqual([]);
+  });
+
+  it('re-arms and re-anchors a recurring teammate task and rejects removing its schedule', async () => {
+    const { projectId, listId, token } = await setupSpace();
+    const teammate = await addScopedMember(projectId, uniqueEmail());
+    const anchor = '2026-12-01T09:00:00.000Z';
+    const repeat = { freq: 'daily', interval: 2, tz: 'Europe/Berlin', anchor } as const;
+    const item = await addItem(listId, projectId, {
+      assignedTo: teammate.id,
+      remindAt: new Date(anchor),
+      repeat,
+    });
+    await db
+      .update(items)
+      .set({ notifiedAt: new Date(anchor) })
+      .where(eq(items.id, item.id));
+    const path = `${teamTasksPath(projectId)}/${item.id}`;
+    const scheduledAt = '2026-12-07T16:00:00.000Z';
+    expect((await authPatch(path, token, { scheduledAt })).status).toBe(200);
+    const res = await authPatch(path, token, { scheduledAt: null });
+    expect(res.status).toBe(409);
+    expect(await res.json()).toEqual({ error: 'repeat_requires_remind_at' });
+    const [row] = await db.select().from(items).where(eq(items.id, item.id));
+    expect(row).toEqual({
+      ...item,
+      remindAt: new Date(scheduledAt),
+      repeat: { ...repeat, anchor: scheduledAt },
+      notifiedAt: null,
+      updatedAt: row.updatedAt,
+    });
+  });
+
+  it('preserves both a concurrent assignment and a schedule change', async () => {
+    const { projectId, listId, token } = await setupSpace();
+    const teammate = await addScopedMember(projectId, uniqueEmail());
+    const item = await addItem(listId, projectId);
+    const path = `${teamTasksPath(projectId)}/${item.id}`;
+    const scheduledAt = '2026-12-07T16:00:00.000Z';
+    const responses = await Promise.all([
+      authPatch(path, token, { scheduledAt }),
+      authPatch(path, token, { assigneeId: teammate.id }),
+    ]);
+    expect(responses.map((res) => res.status)).toEqual([200, 200]);
+    const [row] = await db.select().from(items).where(eq(items.id, item.id));
+    expect(row).toMatchObject({ assignedTo: teammate.id, remindAt: new Date(scheduledAt) });
+  });
+
+  it.each(['personal', 'native'])(
+    'preserves a pending team reschedule on concurrent %s completion',
+    async (route) => {
+      const { project, listId } = await createProject();
+      const memberEmail = uniqueEmail();
+      const { member, token: session } = await authedMember(project.id, { email: memberEmail });
+      const personalToken = await mintPat(memberEmail);
+      const email = uniqueEmail();
+      await addScopedMember(project.id, email);
+      const teamToken = await mintPat(email);
+      const anchor = '2020-01-01T08:00:00.000Z';
+      const item = await addItem(listId, project.id, {
+        assignedTo: member.id,
+        remindAt: new Date(anchor),
+        repeat: { freq: 'daily', interval: 1, tz: 'UTC', anchor },
+      });
+      const future = new Date(Date.now() + 7 * 86_400_000);
+      future.setUTCHours(17, 0, 0, 0);
+      const scheduledAt = future.toISOString();
+      const requests: Promise<Response>[] = [];
+
+      // Hold the row and observe both waiters in order. PostgreSQL grants the
+      // reschedule the row first, after completion has started but before it writes.
+      const waitForWaiters = (count: number) =>
+        vi.waitFor(async () => {
+          const [row] = await pgClient`
+            select count(*)::int as waiting from pg_stat_activity
+            where datname = current_database() and wait_event_type = 'Lock'
+              and query like '%"items"%'
+          `;
+          expect(row.waiting).toBe(count);
+        });
+      await db.transaction(async (tx) => {
+        await tx
+          .select({ id: items.id })
+          .from(items)
+          .where(eq(items.id, item.id))
+          .for('no key update');
+        requests.push(
+          authPatch(`${teamTasksPath(project.id)}/${item.id}`, teamToken, { scheduledAt }),
+        );
+        await waitForWaiters(1);
+        requests.push(
+          route === 'native'
+            ? authPatch(`/api/projects/${project.slug}/items/${item.id}`, session, {
+                checked: true,
+              })
+            : patchDone(item.id, personalToken, true),
+        );
+        await waitForWaiters(2);
+      });
+      expect((await Promise.all(requests)).map((res) => res.status)).toEqual([200, 200]);
+      const [row] = await db.select().from(items).where(eq(items.id, item.id));
+      expect(row.checked).toBe(true);
+      expect(row.repeat?.anchor).toBe(scheduledAt);
+      expect(row.remindAt).toEqual(future);
+    },
+  );
+
+  it('assigns an unclaimed task exactly once when two assignments race, and notifies only the winner', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    const ann = await addScopedMember(projectId, uniqueEmail());
+    const bob = await addScopedMember(projectId, uniqueEmail());
+    const item = await addItem(listId, projectId);
+    const path = `${teamTasksPath(projectId)}/${item.id}`;
+    const broadcast = vi.spyOn(sseManager, 'broadcast');
+
+    const candidates = [ann, bob];
+    const responses = await Promise.all(
+      candidates.map((candidate) => authPatch(path, token, { assigneeId: candidate.id })),
+    );
+    expect(responses.map((res) => res.status).sort()).toEqual([200, 409]);
+    const winningIndex = responses.findIndex((res) => res.status === 200);
+    const winner = candidates[winningIndex];
+    expect(await responses[winningIndex].json()).toMatchObject({
+      task: { id: item.id, projectId, title: item.text },
+    });
+    const [row] = await db.select().from(items).where(eq(items.id, item.id));
+    expect(row).toEqual({ ...item, assignedTo: winner.id, updatedAt: row.updatedAt });
+    expect((await authPatch(path, token, { assigneeId: memberId })).status).toBe(409);
+    expect(await db.select().from(activity)).toEqual([
+      expect.objectContaining({
+        memberId,
+        action: 'item.assigned',
+        targetId: item.id,
+        meta: { text: item.text, assignedTo: winner.id, source: 'sp' },
+      }),
+    ]);
+    expect(await db.select().from(assignmentNotifications)).toEqual([
+      expect.objectContaining({ memberId: winner.id, itemId: item.id }),
+    ]);
+    expect(broadcast.mock.calls.map((call) => call[1])).toEqual(['item.updated', 'activity']);
+    broadcast.mockRestore();
+  });
+
   it('rejects writes outside the space and to tasks outside the open primary list', async () => {
     const { projectId, listId, token, email } = await setupSpace();
     const foreign = await createProject();
@@ -1335,10 +1508,24 @@ describe('POST and PATCH /api/integration/spaces/:spaceId/team-tasks', () => {
       await addItem(another.listId, another.project.id),
     ];
     const path = teamTasksPath(projectId);
+    const teammate = await addScopedMember(projectId, uniqueEmail());
+    const unclaimed = await addItem(listId, projectId);
+    expect(
+      (await authPatch(`${path}/${unclaimed.id}`, token, { assigneeId: wrongAssignee.id })).status,
+    ).toBe(404);
+    expect(await db.query.items.findFirst({ where: eq(items.id, unclaimed.id) })).toEqual(
+      unclaimed,
+    );
     for (const item of protectedTasks) {
+      expect((await authPatch(`${path}/${item.id}`, token, { scheduledAt: null })).status).toBe(
+        404,
+      );
       expect((await authPatch(`${path}/${item.id}`, token, { title: 'Forbidden' })).status).toBe(
         404,
       );
+      expect(
+        (await authPatch(`${path}/${item.id}`, token, { assigneeId: teammate.id })).status,
+      ).toBe(404);
       const [row] = await db.select().from(items).where(eq(items.id, item.id));
       expect(row).toEqual(item);
     }
@@ -1351,8 +1538,8 @@ describe('POST and PATCH /api/integration/spaces/:spaceId/team-tasks', () => {
     expect((await authPatch(`${path}/bad-id`, token, { title: 'Forbidden' })).status).toBe(404);
   });
 
-  it('requires authorization and accepts only a valid title in each write', async () => {
-    const { projectId, listId, token } = await setupSpace();
+  it('requires authorization and rejects invalid and mixed writes', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
     const item = await addItem(listId, projectId);
     const path = teamTasksPath(projectId);
     expect((await app.request(path, { method: 'POST' })).status).toBe(401);
@@ -1363,6 +1550,14 @@ describe('POST and PATCH /api/integration/spaces/:spaceId/team-tasks', () => {
       { title: '  ' },
       { title: 'x'.repeat(MAX_ITEM_TEXT_LENGTH + 1) },
       { title: 'New title', assigneeId: null },
+      { title: 'New title', assigneeId: memberId },
+      { assigneeId: null },
+      { assigneeId: 'invalid' },
+      { assigneeId: memberId, done: true },
+      { scheduledAt: '2026-12-01T10:00:00' },
+      { scheduledAt: 'invalid' },
+      { scheduledAt: null, title: 'New title' },
+      { scheduledAt: null, assigneeId: memberId },
     ]) {
       expect((await authPost(path, token, body)).status).toBe(422);
       expect((await authPatch(`${path}/${item.id}`, token, body)).status).toBe(422);

@@ -44,6 +44,7 @@ import {
   CreateSpaceViaTokenSchema,
   CreateTaskViaTokenSchema,
   TeamTaskTitleViaTokenSchema,
+  UpdateTeamTaskViaTokenSchema,
   UpdateTaskViaTokenSchema,
   type SPTask,
 } from '@plainspace/shared';
@@ -58,6 +59,32 @@ type MemberRow = typeof members.$inferSelect;
 type ItemRow = typeof items.$inferSelect;
 type ListRow = typeof lists.$inferSelect;
 type ProjectRow = typeof projects.$inferSelect;
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+async function queueAssignmentNotification(
+  tx: Tx,
+  itemId: string,
+  memberId: string,
+): Promise<void> {
+  await tx
+    .insert(assignmentNotifications)
+    .values({ memberId, itemId })
+    .onConflictDoUpdate({
+      target: [assignmentNotifications.memberId, assignmentNotifications.itemId],
+      set: { assignedAt: new Date() },
+    });
+}
+
+function scheduleUpdates(item: ItemRow, scheduledAt: string | null): Partial<ItemRow> | null {
+  // Removing a recurring schedule would discard the Space's repeat rule.
+  if (scheduledAt === null && item.repeat) return null;
+  const updates: Partial<ItemRow> = {
+    remindAt: scheduledAt ? new Date(scheduledAt) : null,
+    notifiedAt: null,
+  };
+  applyRepeatUpdate(updates, { remindAt: scheduledAt }, item);
+  return updates;
+}
 
 type IntegrationScope = {
   memberRows: MemberRow[];
@@ -400,92 +427,64 @@ integrationRoutes.patch('/tasks/:taskId', async (c) => {
     return c.json({ error: 'Task not found' }, 404);
   }
 
-  const item = await db.query.items.findFirst({
-    where: and(
-      eq(items.id, taskId),
-      inArray(items.projectId, scope.projectIds),
-      inArray(items.assignedTo, scope.memberIds),
-      isNull(items.deletedAt),
-    ),
-  });
-
-  if (!item || !isAssignedToScopedMember(item, scope)) {
-    return c.json({ error: 'Task not found' }, 404);
-  }
-
-  // Find the member for this project to set checkedBy
-  const member = scope.memberByProjectId.get(item.projectId);
-  if (!member) {
-    return c.json({ error: 'Task not found' }, 404);
-  }
-
-  const [list, proj] = await Promise.all([
-    db.query.lists.findFirst({ where: eq(lists.id, item.listId) }),
-    db.query.projects.findFirst({ where: eq(projects.id, item.projectId) }),
-  ]);
-
-  if (!list || !proj) {
-    return c.json({ error: 'Task not found' }, 404);
-  }
-
-  // The new assignee must be a member of the task's Space (as in-app).
-  if (assigneeId) {
-    const assignee = await db.query.members.findFirst({
-      where: and(eq(members.id, assigneeId), eq(members.projectId, item.projectId)),
-      columns: { id: true },
-    });
-    if (!assignee) {
-      return c.json({ error: 'Member not found' }, 404);
-    }
-  }
-
-  // Field handling mirrors the in-app PATCH (routes/items.ts).
-  const updates: Partial<typeof items.$inferInsert> = {};
-  if (title !== undefined) updates.text = title;
-  if (assigneeId !== undefined) updates.assignedTo = assigneeId;
-  if (scheduledAt !== undefined) {
-    // Unscheduling a recurring task would silently drop its rule for the whole
-    // Space; reject instead, so recurrence is only ever ended in-app. 409, not
-    // 422: it's a state conflict (the task became recurring), and SP reads a
-    // 422 on a pushed field as "server too old" and stops pushing it.
-    if (scheduledAt === null && item.repeat) {
-      return c.json({ error: 'repeat_requires_remind_at' }, 409);
-    }
-    updates.remindAt = scheduledAt ? new Date(scheduledAt) : null;
-    // Re-scheduling re-arms the fire; a stale notified_at must not suppress it.
-    updates.notifiedAt = null;
-    applyRepeatUpdate(updates, { remindAt: scheduledAt }, item);
-  }
-  if (done !== undefined) {
-    updates.checked = done;
-    updates.checkedBy = done ? member.id : null;
-    // Keep columnId in lockstep with checked, exactly like the in-app PATCH:
-    // checking moves to 'done', unchecking a done item falls back to 'todo'.
-    updates.columnId = done ? 'done' : item.columnId === 'done' ? 'todo' : item.columnId;
-    // Same recurring-completion transition the in-app PATCH applies: advance
-    // remind_at to the next occurrence on complete (roll back on un-complete)
-    // and free notified_at, so a recurring task completed from SP isn't
-    // reopened by the day-start sweep. Skipped when this PATCH re-schedules.
-    if (scheduledAt === undefined) {
-      Object.assign(updates, recurrenceUpdateOnCheck(item, done, new Date()));
-    }
-  }
   const result = await db.transaction(async (tx) => {
-    const [updated] = await tx
-      .update(items)
-      .set(updates)
+    // Recurrence transitions must derive from the latest schedule, including
+    // any team reschedule that was already waiting to update this row.
+    const [task] = await tx
+      .select({ item: items, list: lists, proj: projects })
+      .from(items)
+      .innerJoin(lists, eq(lists.id, items.listId))
+      .innerJoin(projects, eq(projects.id, items.projectId))
       .where(
         and(
           eq(items.id, taskId),
-          eq(items.projectId, item.projectId),
-          eq(items.assignedTo, member.id),
+          inArray(items.projectId, scope.projectIds),
+          inArray(items.assignedTo, scope.memberIds),
           isNull(items.deletedAt),
         ),
       )
-      .returning();
-    if (!updated) {
-      return null;
+      .for('no key update', { of: items });
+    const member = task && scope.memberByProjectId.get(task.item.projectId);
+    if (!member || task.item.assignedTo !== member.id) {
+      return { error: 'Task not found', status: 404 } as const;
     }
+    const { item, list, proj } = task;
+
+    // The new assignee must be a member of the task's Space (as in-app).
+    if (assigneeId) {
+      const assignee = await tx.query.members.findFirst({
+        where: and(eq(members.id, assigneeId), eq(members.projectId, item.projectId)),
+        columns: { id: true },
+      });
+      if (!assignee) {
+        return { error: 'Member not found', status: 404 } as const;
+      }
+    }
+
+    // Field handling mirrors the in-app PATCH (routes/items.ts).
+    const updates: Partial<typeof items.$inferInsert> = {};
+    if (title !== undefined) updates.text = title;
+    if (assigneeId !== undefined) updates.assignedTo = assigneeId;
+    if (scheduledAt !== undefined) {
+      const schedule = scheduleUpdates(item, scheduledAt);
+      if (!schedule) return { error: 'repeat_requires_remind_at', status: 409 } as const;
+      Object.assign(updates, schedule);
+    }
+    if (done !== undefined) {
+      updates.checked = done;
+      updates.checkedBy = done ? member.id : null;
+      // Keep columnId in lockstep with checked, exactly like the in-app PATCH:
+      // checking moves to 'done', unchecking a done item falls back to 'todo'.
+      updates.columnId = done ? 'done' : item.columnId === 'done' ? 'todo' : item.columnId;
+      // Same recurring-completion transition the in-app PATCH applies: advance
+      // remind_at to the next occurrence on complete (roll back on un-complete)
+      // and free notified_at, so a recurring task completed from SP isn't
+      // reopened by the day-start sweep. Skipped when this PATCH re-schedules.
+      if (scheduledAt === undefined) {
+        Object.assign(updates, recurrenceUpdateOnCheck(item, done, new Date()));
+      }
+    }
+    const [updated] = await tx.update(items).set(updates).where(eq(items.id, taskId)).returning();
 
     // Same actions as the in-app PATCH: a completion flip wins, then a
     // reassignment, else a rename is 'item.updated'; a reschedule alone
@@ -514,29 +513,23 @@ integrationRoutes.patch('/tasks/:taskId', async (c) => {
 
     // Queue the "assigned to you" push for the new assignee, as in-app.
     if (assigneeId && assigneeId !== member.id) {
-      await tx
-        .insert(assignmentNotifications)
-        .values({ memberId: assigneeId, itemId: taskId })
-        .onConflictDoUpdate({
-          target: [assignmentNotifications.memberId, assignmentNotifications.itemId],
-          set: { assignedAt: new Date() },
-        });
+      await queueAssignmentNotification(tx, taskId, assigneeId);
     }
-    return { updated, activityEntry };
+    return { updated, activityEntry, list, proj, member };
   });
-  if (!result) {
-    return c.json({ error: 'Task not found' }, 404);
+  if ('error' in result) {
+    return c.json({ error: result.error }, result.status);
   }
 
-  const { updated, activityEntry } = result;
+  const { updated, activityEntry, list, proj, member } = result;
 
   const serialized = serializeItem(updated);
-  void sseManager.broadcast(item.projectId, 'item.updated', {
+  void sseManager.broadcast(updated.projectId, 'item.updated', {
     item: serialized,
     memberId: member.id,
   });
   if (activityEntry) {
-    void sseManager.broadcast(item.projectId, 'activity', { entry: activityEntry });
+    void sseManager.broadcast(updated.projectId, 'activity', { entry: activityEntry });
   }
 
   return c.json({ task: serializeSPTask(updated, list, proj, appOrigin()) });
@@ -640,7 +633,8 @@ integrationRoutes.get('/spaces/:spaceId/team-tasks', async (c) => {
       id: items.id,
       title: items.text,
       repeat: items.repeat,
-      assignee: { id: members.id, displayName: members.displayName },
+      remindAt: items.remindAt,
+      assignee: { id: members.id, displayName: members.displayName, color: members.color },
       isOpenPrimaryTask: sql<boolean>`${openPrimaryTask}`,
     })
     .from(items)
@@ -658,11 +652,14 @@ integrationRoutes.get('/spaces/:spaceId/team-tasks', async (c) => {
   const origin = appOrigin();
   return c.json({
     canEditTeamTasks: true,
+    canAssignUnclaimedTasks: true,
+    canScheduleTeamTasks: true,
     tasks: rows
       .filter((row) => row.isOpenPrimaryTask)
-      .map(({ id, title, repeat, assignee }) => ({
+      .map(({ id, title, repeat, remindAt, assignee }) => ({
         id,
         title,
+        scheduledAt: remindAt?.toISOString() ?? null,
         isRecurring: repeat !== null,
         url: itemUrl(origin, project.slug, id),
         assignee,
@@ -693,11 +690,12 @@ integrationRoutes.patch('/spaces/:spaceId/team-tasks/:taskId', async (c) => {
   if (body === null) {
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
-  const parsed = TeamTaskTitleViaTokenSchema.safeParse(body);
+  const parsed = UpdateTeamTaskViaTokenSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 422);
   }
-  const { title } = parsed.data;
+  const patch = parsed.data;
+  const assigneeId = 'assigneeId' in patch ? patch.assigneeId : undefined;
 
   const list = await db.query.lists.findFirst({
     where: and(eq(lists.projectId, project.id), isNull(lists.panelId)),
@@ -711,9 +709,17 @@ integrationRoutes.patch('/spaces/:spaceId/team-tasks/:taskId', async (c) => {
       .select({ id: members.id })
       .from(members)
       .where(eq(members.projectId, project.id));
-    const [item] = await tx
-      .update(items)
-      .set({ text: title })
+    if (assigneeId) {
+      const [recipient] = await tx
+        .select({ id: members.id })
+        .from(members)
+        .where(and(eq(members.projectId, project.id), eq(members.id, assigneeId)))
+        .for('key share');
+      if (!recipient) return { error: 'Member not found', status: 404 } as const;
+    }
+    const [existing] = await tx
+      .select()
+      .from(items)
       .where(
         and(
           eq(items.id, taskId),
@@ -724,21 +730,35 @@ integrationRoutes.patch('/spaces/:spaceId/team-tasks/:taskId', async (c) => {
           or(isNull(items.assignedTo), inArray(items.assignedTo, spaceMemberIds)),
         ),
       )
-      .returning();
-    if (!item) return null;
-
+      .for('no key update');
+    if (!existing) return { error: 'Task not found', status: 404 } as const;
+    if (assigneeId && existing.assignedTo) {
+      return { error: 'Task already claimed', status: 409 } as const;
+    }
+    const updates =
+      'scheduledAt' in patch
+        ? scheduleUpdates(existing, patch.scheduledAt)
+        : 'title' in patch
+          ? { text: patch.title }
+          : { assignedTo: patch.assigneeId };
+    if (!updates) return { error: 'repeat_requires_remind_at', status: 409 } as const;
+    const [item] = await tx.update(items).set(updates).where(eq(items.id, taskId)).returning();
+    if ('scheduledAt' in patch) return { item, activityEntry: null };
     const activityEntry = await recordActivity(tx, {
       projectId: project.id,
       memberId: member.id,
-      action: 'item.updated',
+      action: assigneeId ? 'item.assigned' : 'item.updated',
       targetType: 'item',
       targetId: taskId,
-      meta: { text: title, source: 'sp' },
+      meta: { text: item.text, source: 'sp', ...(assigneeId && { assignedTo: assigneeId }) },
     });
+    if (assigneeId && assigneeId !== member.id) {
+      await queueAssignmentNotification(tx, taskId, assigneeId);
+    }
     return { item, activityEntry };
   });
-  if (!result) {
-    return c.json({ error: 'Task not found' }, 404);
+  if ('error' in result) {
+    return c.json({ error: result.error }, result.status);
   }
 
   const { item, activityEntry } = result;
@@ -746,7 +766,9 @@ integrationRoutes.patch('/spaces/:spaceId/team-tasks/:taskId', async (c) => {
     item: serializeItem(item),
     memberId: member.id,
   });
-  void sseManager.broadcast(project.id, 'activity', { entry: activityEntry });
+  if (activityEntry) {
+    void sseManager.broadcast(project.id, 'activity', { entry: activityEntry });
+  }
   return c.json({ task: serializeSPTask(item, list, project, appOrigin()) });
 });
 

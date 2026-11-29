@@ -54,6 +54,8 @@ export const CreateSpaceViaTokenSchema = z.object({
   displayName: z.string().min(1).max(MAX_DISPLAY_NAME_LENGTH).optional(),
 });
 
+const TaskScheduleSchema = z.string().datetime({ offset: true }).nullable();
+
 // Create a task in a bound Space from an integration PAT
 // (POST /api/integration/tasks). `spaceId` is the Space id OR slug (SP stores
 // either as `cfg.spaceId`); the server intersects it with the caller's
@@ -62,7 +64,7 @@ export const CreateSpaceViaTokenSchema = z.object({
 export const CreateTaskViaTokenSchema = z.object({
   spaceId: z.string().min(1).max(255),
   title: z.string().min(1).max(MAX_ITEM_TEXT_LENGTH),
-  scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
+  scheduledAt: TaskScheduleSchema.optional(),
 });
 
 // Store titles verbatim and reject blank titles.
@@ -73,6 +75,11 @@ const TaskEditTitleSchema = z
   .refine((title) => title.trim() !== '', 'Title must not be blank');
 
 export const TeamTaskTitleViaTokenSchema = z.strictObject({ title: TaskEditTitleSchema });
+export const UpdateTeamTaskViaTokenSchema = z.union([
+  TeamTaskTitleViaTokenSchema,
+  z.strictObject({ assigneeId: z.string().uuid() }),
+  z.strictObject({ scheduledAt: TaskScheduleSchema }),
+]);
 
 // Update a task assigned to the caller (PATCH /api/integration/tasks/:taskId).
 // SP-facing names for the item fields: `title` → text, `scheduledAt` → remindAt
@@ -81,7 +88,7 @@ export const UpdateTaskViaTokenSchema = z
   .object({
     done: z.boolean().optional(),
     title: TaskEditTitleSchema.optional(),
-    scheduledAt: z.string().datetime({ offset: true }).nullable().optional(),
+    scheduledAt: TaskScheduleSchema.optional(),
     // Hand the task to another member of its Space, or null to release it.
     assigneeId: z.string().uuid().nullable().optional(),
   })
