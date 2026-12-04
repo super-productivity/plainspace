@@ -19,9 +19,11 @@ jobs:
       # Last, and never short-circuiting the checks above: a fresh advisory can
       # go public at any time and turn this red without a code change. Typecheck
       # / lint / format must still report on that run.
+      # Shipped deps only: dev-tool advisories (linter, test env) never reach
+      # users or the server; Dependabot still surfaces them.
       - name: Audit high-severity dependency advisories
         if: ${{ !cancelled() }}
-        run: npm audit --audit-level=high
+        run: npm audit --omit=dev --audit-level=high
 
   unit-test:
     runs-on: ubuntu-latest
