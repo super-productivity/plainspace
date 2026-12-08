@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
+import { createSignal } from 'solid-js';
 import type { Item, Member } from '@plainspace/shared';
 
 const { api, addActivity, updateItem, addToast, ensurePushSubscription } = vi.hoisted(() => ({
@@ -320,6 +321,43 @@ describe('ListItem inline edit', () => {
     const input = screen.getByTestId('item-edit-input') as HTMLTextAreaElement;
     fireEvent.input(input, { target: { value: 'changed' } });
     fireEvent.keyDown(input, { key: 'Escape' });
+    // Chrome/Safari blur the focused textarea as it unmounts; jsdom doesn't.
+    fireEvent.blur(input);
+
+    await waitFor(() => expect(screen.getByTestId('item-text')).toBeTruthy());
+    expect(api.updateItem).not.toHaveBeenCalled();
+  });
+
+  it('sends a committed edit once even when the unmount blur follows Enter', async () => {
+    api.updateItem.mockRejectedValue(new Error('offline'));
+    renderItem({ text: 'Buy milk' });
+    fireEvent.click(screen.getByTestId('item-text'));
+    const input = screen.getByTestId('item-edit-input') as HTMLTextAreaElement;
+    fireEvent.input(input, { target: { value: 'Buy oat milk' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    fireEvent.blur(input);
+
+    await waitFor(() => expect(screen.getByTestId('item-text')).toBeTruthy());
+    fireEvent.blur(input);
+    expect(api.updateItem).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not save an untouched draft over a collaborator’s edit on blur', async () => {
+    const [current, setCurrent] = createSignal(item({ text: 'Buy milk' }));
+    render(() => (
+      <ListItem
+        item={current()}
+        members={members}
+        attachments={[]}
+        slug="abc"
+        myId="m1"
+        onDelete={vi.fn()}
+      />
+    ));
+    fireEvent.click(screen.getByTestId('item-text'));
+    const input = screen.getByTestId('item-edit-input');
+    setCurrent(item({ text: 'Buy oat milk' }));
+    fireEvent.blur(input);
 
     await waitFor(() => expect(screen.getByTestId('item-text')).toBeTruthy());
     expect(api.updateItem).not.toHaveBeenCalled();
@@ -373,6 +411,30 @@ describe('ListItem reminder', () => {
   ])('picks the %o badge icon state: %s', (over, state) => {
     renderItem(over);
     expect(screen.getByTestId('reminder-button').dataset.reminderState).toBe(state);
+  });
+});
+
+describe('ListItem assignee picker', () => {
+  it('moves focus onto the current choice and exposes which option is selected', async () => {
+    const maya = { id: 'm2', displayName: 'Maya', color: '#123456' } as Member;
+    render(() => (
+      <ListItem
+        item={item({ assignedTo: 'm2' })}
+        members={[maya]}
+        attachments={[]}
+        slug="abc"
+        myId="m1"
+        onDelete={vi.fn()}
+      />
+    ));
+
+    fireEvent.click(screen.getByTestId('assign-button'));
+
+    const selected = await screen.findByTestId('assign-option-m2');
+    expect(document.activeElement).toBe(selected);
+    expect(selected.getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByTestId('unassign-option').getAttribute('aria-pressed')).toBe('false');
+    expect(screen.getByRole('button', { name: 'Unassigned', pressed: false })).toBeTruthy();
   });
 });
 

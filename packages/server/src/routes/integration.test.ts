@@ -208,6 +208,17 @@ describe('POST /api/integration/tasks/:taskId/claim', () => {
     expect(row.assignedTo).toBeNull();
   });
 
+  it('a finished (checked) task is not claimable: 404, row unchanged', async () => {
+    const { projectId, listId, token } = await setupSpace();
+    const item = await addItem(listId, projectId, { text: 'Done already', checked: true });
+
+    const res = await authPost(`/api/integration/tasks/${item.id}/claim`, token);
+    expect(res.status).toBe(404);
+
+    const [row] = await db.select().from(items).where(eq(items.id, item.id));
+    expect(row.assignedTo).toBeNull();
+  });
+
   it('two concurrent claims: exactly one 200, one 409', async () => {
     const { projectId, listId, memberId, token } = await setupSpace();
     const email2 = uniqueEmail();
@@ -509,6 +520,18 @@ describe('GET /api/integration/claimable-tasks', () => {
     expect(onlyA.tasks.map((t: { id: string }) => t.id)).toEqual([a.id]);
   });
 
+  it('?projectId also accepts the Space slug, like the other endpoints', async () => {
+    const email = uniqueEmail();
+    const { projectId: pA, listId: lA, token } = await setupSpace(email);
+    const { project: pB, listId: lB } = await createProject('B');
+    await addScopedMember(pB.id, email);
+    await addItem(lA, pA, { text: 'a' });
+    const b = await addItem(lB, pB.id, { text: 'b' });
+
+    const res = await authGet(`/api/integration/claimable-tasks?projectId=${pB.slug}`, token);
+    expect((await res.json()).tasks.map((t: { id: string }) => t.id)).toEqual([b.id]);
+  });
+
   it('?projectId outside my scope: [] (no foreign-project probe)', async () => {
     const { token } = await setupSpace();
     const { project: foreign, listId: fl } = await createProject('Foreign');
@@ -789,6 +812,26 @@ describe('PATCH /api/integration/tasks/:taskId — done toggle', () => {
     expect(row.repeat?.anchor).toBe(anchor);
   });
 
+  it('completing with an echoed (unchanged) scheduledAt still advances a recurring task', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    const pastToday = new Date(Date.now() - 6 * 60 * 60 * 1000);
+    const item = await addItem(listId, projectId, {
+      assignedTo: memberId,
+      remindAt: pastToday,
+      repeat: { freq: 'daily', interval: 1, tz: 'Europe/Berlin', anchor: pastToday.toISOString() },
+    });
+
+    const res = await patchTask(item.id, token, {
+      done: true,
+      scheduledAt: pastToday.toISOString(),
+    });
+    expect(res.status).toBe(200);
+
+    const [row] = await db.select().from(items).where(eq(items.id, item.id));
+    expect(row.checked).toBe(true);
+    expect(row.remindAt!.getTime()).toBeGreaterThan(Date.now());
+  });
+
   it('un-completing a recurring task rolls remindAt back one occurrence', async () => {
     const { projectId, listId, memberId, token } = await setupSpace();
     // The row as a completion would have left it: remind_at advanced two daily
@@ -858,6 +901,24 @@ describe('PATCH /api/integration/tasks/:taskId — title & scheduledAt', () => {
       action: 'item.updated',
       meta: { text: '  new title  ', source: 'sp' },
     });
+  });
+
+  it('re-sending the current scheduledAt does not re-arm a delivered reminder', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    const scheduledAt = '2026-12-01T09:00:00.000Z';
+    const item = await addItem(listId, projectId, {
+      assignedTo: memberId,
+      remindAt: new Date(scheduledAt),
+    });
+    const notifiedAt = new Date();
+    await db.update(items).set({ notifiedAt }).where(eq(items.id, item.id));
+
+    // An SP retry/echo of the same instant, in another offset notation.
+    const res = await patchTask(item.id, token, { scheduledAt: '2026-12-01T10:00:00+01:00' });
+    expect(res.status).toBe(200);
+
+    const [row] = await db.select().from(items).where(eq(items.id, item.id));
+    expect(row.notifiedAt).toEqual(notifiedAt);
   });
 
   it('sets scheduledAt, clearing notified_at, without recording activity', async () => {

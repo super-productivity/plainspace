@@ -150,6 +150,16 @@ export async function isSessionLive(tokenHash: string): Promise<boolean> {
   return row !== undefined;
 }
 
+// Session-fixation defense for the moment a member's email becomes verified:
+// that email is an account-wide credential (PATs, proof tokens, my-spaces), so
+// no other holder of the member's old token — e.g. whoever sent a `#claim=`
+// link carrying it — may inherit it. Revoke every session and hand the caller a
+// fresh one. Callers close the member's SSE streams after commit.
+export async function reissueMemberSessions(conn: typeof db | Tx, memberId: string) {
+  await conn.delete(memberTokens).where(eq(memberTokens.memberId, memberId));
+  return issueMemberToken(conn, memberId);
+}
+
 export async function revokeMemberToken(tokenHash: string, memberId: string): Promise<void> {
   await db
     .delete(memberTokens)

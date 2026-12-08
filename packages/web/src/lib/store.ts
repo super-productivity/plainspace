@@ -76,14 +76,16 @@ export function setProjectData(data: {
     setState({
       project: data.project,
       list: data.list,
-      members: data.members,
       scratchpad: data.scratchpad,
       attachments: data.attachments ?? [],
-      panels: data.panels,
       loading: false,
       error: null,
     });
+    // Keyed reconcile keeps unchanged rows' references, so a reconnect resync
+    // updates cards in place instead of remounting every <For> row.
     setState('items', reconcile(data.items, { key: 'id' }));
+    setState('members', reconcile(data.members, { key: 'id' }));
+    setState('panels', reconcile(data.panels, { key: 'id' }));
   });
 }
 
@@ -102,10 +104,6 @@ export function setError(error: string) {
 
 export function setLoading(loading: boolean) {
   setState({ loading });
-}
-
-export function updateList(list: List) {
-  setState('list', list);
 }
 
 // Item mutations
@@ -303,8 +301,9 @@ export function addActivity(entry: ActivityEntry) {
 export function setActivity(entries: ActivityEntry[]) {
   setState('activity', (prev) => {
     const merged = new Map<string, ActivityEntry>();
-    for (const entry of entries) merged.set(entry.id, entry);
+    // Fresh entries last so they win on id (e.g. a coalesced edit's bumped meta).
     for (const entry of prev) merged.set(entry.id, entry);
+    for (const entry of entries) merged.set(entry.id, entry);
     return sortActivity(Array.from(merged.values()));
   });
 }

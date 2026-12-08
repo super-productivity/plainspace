@@ -82,12 +82,19 @@ export default function Dialog(props: DialogProps) {
   });
 
   const isSidePanel = () => props.placement === 'side';
+  // A text-selection drag that starts inside the dialog and is released over
+  // the backdrop also fires a click on the overlay. Only a press that began on
+  // the backdrop itself means "dismiss" (else the form is wiped mid-selection).
+  let pressedOnOverlay = false;
 
   return (
     <Portal>
       <div
         class={`${styles.overlay} ${isSidePanel() ? styles.sideOverlay : ''}`}
-        onClick={() => props.onClose()}
+        onPointerDown={(e) => (pressedOnOverlay = e.target === e.currentTarget)}
+        onClick={() => {
+          if (pressedOnOverlay) props.onClose();
+        }}
         role="presentation"
       >
         <div

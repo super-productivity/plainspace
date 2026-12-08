@@ -1,8 +1,17 @@
 import { Hono } from 'hono';
-import { eq, and, count } from 'drizzle-orm';
+import { eq, and, count, inArray } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { db } from '../db/connection.js';
-import { panels, polls, pollVotes, timeslots, timeslotResponses, lists } from '../db/schema.js';
+import {
+  activity,
+  items,
+  panels,
+  polls,
+  pollVotes,
+  timeslots,
+  timeslotResponses,
+  lists,
+} from '../db/schema.js';
 import {
   CreatePanelSchema,
   UpdatePanelSchema,
@@ -157,10 +166,31 @@ panelRoutes.delete('/:panelId', authMiddleware, uuidParam('panelId'), async (c) 
     // scope") is to accept an optional `enforcementReason` on this route and
     // call `sendStatementOfReasons` inside the tx with a snapshot of the
     // question + options.
+    // The cascade hard-deletes a checklist's items, but their item.* activity
+    // rows (kept up to 365 days) carry the item text in meta. Scrub them as
+    // softDeleteItem does, while the items still exist to select by.
+    if (panel.type === 'checklist') {
+      const checklistItems = tx
+        .select({ id: items.id })
+        .from(items)
+        .innerJoin(lists, eq(items.listId, lists.id))
+        .where(eq(lists.panelId, panelId));
+      await tx
+        .update(activity)
+        .set({ meta: {} })
+        .where(
+          and(
+            eq(activity.projectId, project.id),
+            eq(activity.targetType, 'item'),
+            inArray(activity.targetId, checklistItems),
+          ),
+        );
+    }
+
     await tx.delete(panels).where(eq(panels.id, panelId));
 
-    // `activity.meta` carries only `{ type }` -- no user-authored text -- so
-    // no scrubbing pass is needed here (unlike `items.ts`).
+    // The panel.deleted entry itself carries only `{ type }` -- no
+    // user-authored text.
     const activityEntry = await recordActivity(tx, {
       projectId: project.id,
       memberId: member.id,

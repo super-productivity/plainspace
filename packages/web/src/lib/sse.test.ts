@@ -67,12 +67,14 @@ async function flush() {
 // vitest global exposes window.location as a configurable property, so the
 // whole object can be swapped for a stub.
 const locationReplace = vi.fn();
+const locationAssign = vi.fn();
 beforeAll(() => {
   Object.defineProperty(window, 'location', {
     value: {
       origin: 'http://localhost:3000',
       href: 'http://localhost:3000/',
       replace: locationReplace,
+      assign: locationAssign,
     },
     configurable: true,
   });
@@ -83,9 +85,13 @@ let fetchMock: ReturnType<typeof vi.fn>;
 
 beforeEach(() => {
   streams = [];
-  fetchMock = vi.fn(async () => {
+  fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
     const stream = createFakeStream();
     streams.push(stream);
+    // Like a real fetch body, a pending read rejects once the request aborts.
+    init.signal?.addEventListener('abort', () =>
+      stream.fail(new DOMException('aborted', 'AbortError')),
+    );
     return { status: 200, ok: true, body: stream.body } as unknown as Response;
   });
   vi.stubGlobal('fetch', fetchMock);
@@ -93,6 +99,7 @@ beforeEach(() => {
   // Pin the backoff jitter to its upper bound: delay === base === 1000 * 2^attempts.
   vi.spyOn(Math, 'random').mockReturnValue(1);
   locationReplace.mockClear();
+  locationAssign.mockClear();
   resetState();
 });
 
@@ -183,6 +190,22 @@ describe('unauthorized recovery', () => {
     expect(state.connected).toBe(false);
   });
 
+  it('retries instead of signing out when the token was rotated meanwhile', async () => {
+    seedIdentity('tok-old');
+    fetchMock.mockImplementationOnce(async () => {
+      // Verifying (here or in another tab) stored a fresh token mid-request.
+      seedIdentity('tok-new');
+      return { status: 401, ok: false, body: null } as unknown as Response;
+    });
+    connectSSE(SLUG);
+    await flush();
+    expect(locationReplace).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(IDENTITY_KEY)).toContain('tok-new');
+  });
+
   it('lands in recover mode when a plainspace email is saved', async () => {
     seedIdentity();
     localStorage.setItem('spaces:plainspaceEmail', 'jo@example.com');
@@ -236,6 +259,131 @@ describe('event dispatch resilience', () => {
     streams[0].emit('event: presence\ndata: {"online":["m2"]}\n\n');
     await flush();
     expect(state.presence).toEqual(['m2']);
+    expect(state.connected).toBe(true);
+  });
+});
+
+describe('stream eviction', () => {
+  function setVisibility(state: DocumentVisibilityState) {
+    Object.defineProperty(document, 'visibilityState', { value: state, configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+  }
+
+  afterEach(() => {
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+  });
+
+  it('a hidden evicted tab reconnects (and resyncs) only once it is visible again', async () => {
+    seedIdentity();
+    const onReconnect = vi.fn();
+    connectSSE(SLUG, onReconnect);
+    await flush();
+
+    setVisibility('hidden');
+    streams[0].emit('event: stream.evicted\ndata: {}\n\n');
+    streams[0].fail(); // server closes the evicted stream
+    await flush();
+    expect(state.connected).toBe(false);
+
+    // No backoff reconnect: that would evict the member's newer stream in turn.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    setVisibility('visible');
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(state.connected).toBe(true);
+
+    // Exactly once: the listener is gone after resuming.
+    setVisibility('hidden');
+    setVisibility('visible');
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('a visible evicted tab retries at the slowest backoff instead of hanging', async () => {
+    seedIdentity();
+    connectSSE(SLUG);
+    await flush();
+
+    streams[0].emit('event: stream.evicted\ndata: {}\n\n');
+    streams[0].fail();
+    await flush();
+    expect(state.connected).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('drops the visibility listener on teardown', async () => {
+    seedIdentity();
+    connectSSE(SLUG);
+    await flush();
+    setVisibility('hidden');
+    streams[0].emit('event: stream.evicted\ndata: {}\n\n');
+    streams[0].fail();
+    await flush();
+
+    disconnectSSE();
+    setVisibility('visible');
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('fatal stream refusals', () => {
+  it('stops reconnecting and asks for the terms gate on a 428', async () => {
+    seedIdentity();
+    const onTermsRequired = vi.fn();
+    fetchMock.mockResolvedValueOnce({ status: 428, ok: false, body: null } as unknown as Response);
+    connectSSE(SLUG, undefined, onTermsRequired);
+    await flush();
+
+    expect(onTermsRequired).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem(IDENTITY_KEY)).not.toBeNull();
+  });
+
+  it('leaves a Space deleted while offline on a 404 instead of retrying', async () => {
+    seedIdentity();
+    fetchMock.mockResolvedValueOnce({ status: 404, ok: false, body: null } as unknown as Response);
+    connectSSE(SLUG);
+    await flush();
+
+    expect(localStorage.getItem(IDENTITY_KEY)).toBeNull();
+    expect(locationAssign).toHaveBeenCalledWith('/');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('stale stream watchdog', () => {
+  it('reconnects and resyncs after 2.5 keepalive intervals of silence', async () => {
+    seedIdentity();
+    const onReconnect = vi.fn();
+    connectSSE(SLUG, onReconnect);
+    await flush();
+
+    // Any bytes (here a keepalive ping) push the deadline back.
+    await vi.advanceTimersByTimeAsync(60_000);
+    streams[0].emit('event: ping\ndata: \n\n');
+    await flush();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(state.connected).toBe(true);
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    await flush();
+    expect(state.connected).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(1000);
+    await flush();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(onReconnect).toHaveBeenCalledTimes(1);
     expect(state.connected).toBe(true);
   });
 });

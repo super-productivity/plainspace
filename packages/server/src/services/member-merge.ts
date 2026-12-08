@@ -2,6 +2,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../db/connection.js';
 import {
   activity,
+  assignmentNotifications,
   attachments,
   items,
   lists,
@@ -32,6 +33,25 @@ export async function mergeMemberInto(
   await tx.update(items).set({ createdBy: into.id }).where(eq(items.createdBy, from.id));
   await tx.update(items).set({ checkedBy: into.id }).where(eq(items.checkedBy, from.id));
   await tx.update(items).set({ assignedTo: into.id }).where(eq(items.assignedTo, from.id));
+  // Queued assignment emails follow the reassigned items instead of vanishing
+  // in the member-delete cascade; drop any the canonical member already has
+  // queued for the same item (PK is member + item).
+  const intoQueued = tx
+    .select({ itemId: assignmentNotifications.itemId })
+    .from(assignmentNotifications)
+    .where(eq(assignmentNotifications.memberId, into.id));
+  await tx
+    .delete(assignmentNotifications)
+    .where(
+      and(
+        eq(assignmentNotifications.memberId, from.id),
+        inArray(assignmentNotifications.itemId, intoQueued),
+      ),
+    );
+  await tx
+    .update(assignmentNotifications)
+    .set({ memberId: into.id })
+    .where(eq(assignmentNotifications.memberId, from.id));
   await tx.update(lists).set({ createdBy: into.id }).where(eq(lists.createdBy, from.id));
   await tx
     .update(scratchpads)

@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { eq, and, asc, inArray, isNull, max } from 'drizzle-orm';
+import { eq, and, asc, inArray, isNotNull, isNull, max } from 'drizzle-orm';
 import { db } from '../db/connection.js';
 import { assignmentNotifications, items, lists, members, projects } from '../db/schema.js';
 import {
@@ -65,9 +65,8 @@ export function applyRepeatUpdate(
     // Setting a rule requires an effective reminder time.
     if (!effectiveRemindAt) return false;
     // Re-anchor only on rule creation or an explicit re-schedule. A rule-only
-    // PATCH keeps the old anchor: between a transient delivery failure and its
-    // retry, remind_at holds a jittered retry timestamp — stamping that would
-    // drift the series' time-of-day permanently.
+    // PATCH keeps the old anchor: remind_at may hold a DST-shifted occurrence,
+    // and stamping that would drift the series' time-of-day permanently.
     const anchor =
       existing.repeat && !data.remindAt ? existing.repeat.anchor : effectiveRemindAt.toISOString();
     updates.repeat = { ...data.repeat, anchor } as RepeatRule;
@@ -366,7 +365,8 @@ itemRoutes.patch('/:itemId', authMiddleware, uuidParam('itemId'), async (c) => {
       .returning();
 
     let activityEntry;
-    if (parsed.data.checked !== undefined) {
+    // Only a real completion flip is activity; re-sending the current state isn't.
+    if (parsed.data.checked !== undefined && parsed.data.checked !== existing.checked) {
       const action = parsed.data.checked ? 'item.checked' : 'item.unchecked';
       activityEntry = await recordActivity(tx, {
         projectId: project.id,
@@ -443,6 +443,13 @@ itemRoutes.delete('/:itemId', authMiddleware, uuidParam('itemId'), async (c) => 
   const member = c.get('member');
   const itemId = c.req.param('itemId');
 
+  // Same budget as create: each delete fans out over SSE and permanently blanks
+  // the item's activity history, so unbounded deletes are a griefing vector in
+  // open Spaces (anonymous join).
+  if (!checkRateLimit(`item-delete:${member.id}`, 60, 60_000)) {
+    return c.json({ error: 'Too many items deleted, slow down a moment' }, 429);
+  }
+
   const activityEntry = await db.transaction((tx) =>
     softDeleteItem(tx, { projectId: project.id, itemId, memberId: member.id }),
   );
@@ -462,6 +469,10 @@ itemRoutes.post('/:itemId/restore', authMiddleware, uuidParam('itemId'), async (
   const member = c.get('member');
   const itemId = c.req.param('itemId');
 
+  if (!checkRateLimit(`item-restore:${member.id}`, 60, 60_000)) {
+    return c.json({ error: 'Too many items restored, slow down a moment' }, 429);
+  }
+
   const result = await db.transaction(async (tx) => {
     const existing = await tx.query.items.findFirst({
       where: and(eq(items.id, itemId), eq(items.projectId, project.id)),
@@ -476,11 +487,14 @@ itemRoutes.post('/:itemId/restore', authMiddleware, uuidParam('itemId'), async (
       return { capExceeded: true as const };
     }
 
+    // Re-check deleted_at under the update (the read above predates the
+    // project lock), so concurrent restores can't both succeed and log twice.
     const [restored] = await tx
       .update(items)
       .set({ deletedAt: null })
-      .where(and(eq(items.id, itemId), eq(items.projectId, project.id)))
+      .where(and(eq(items.id, itemId), eq(items.projectId, project.id), isNotNull(items.deletedAt)))
       .returning();
+    if (!restored) return null;
 
     const activityEntry = await recordActivity(tx, {
       projectId: project.id,

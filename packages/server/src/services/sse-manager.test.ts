@@ -24,7 +24,7 @@ describe('SSEManager cleanup', () => {
     expect(manager.getClientCount('project')).toBe(0);
   });
 
-  it('runs cleanup once when clients are force-closed', () => {
+  it('runs cleanup once when clients are force-closed', async () => {
     const manager = new SSEManager();
     const streams = [createStream(), createStream(), createStream(), createStream()];
     const cleanups = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
@@ -33,7 +33,14 @@ describe('SSEManager cleanup', () => {
       manager.addClient('project', 'member', streams[i], cleanups[i]);
     }
 
-    expect(cleanups[0]).toHaveBeenCalledTimes(1);
+    // The evicted (oldest) stream is told so before it's closed, so its client
+    // doesn't reconnect and evict the next one. The write must come before
+    // cleanup: in the route, cleanup ends the stream, dropping later writes.
+    expect(streams[0].writeSSE).toHaveBeenCalledWith({ event: 'stream.evicted', data: '{}' });
+    await vi.waitFor(() => expect(cleanups[0]).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(streams[0].writeSSE).mock.invocationCallOrder[0]).toBeLessThan(
+      cleanups[0].mock.invocationCallOrder[0],
+    );
     expect(streams[0].close).toHaveBeenCalledTimes(1);
     expect(manager.getClientCount('project')).toBe(3);
 

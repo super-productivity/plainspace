@@ -4,7 +4,7 @@ import { API_TOKEN_PREFIX } from '@plainspace/shared';
 import { db } from '../db/connection.js';
 import { apiTokens } from '../db/schema.js';
 import { hashToken } from '../lib/crypto.js';
-import { decryptStoredEmail } from '../lib/email-crypto.js';
+import { decryptEmail } from '../lib/email-crypto.js';
 
 export type ApiTokenContext = {
   apiTokenEmail: string;
@@ -39,18 +39,19 @@ export const apiTokenMiddleware = createMiddleware<{ Variables: ApiTokenContext 
       return c.json({ error: 'Invalid, expired, or revoked API token' }, 401);
     }
 
-    // Update last_used_at (fire-and-forget)
-    db.update(apiTokens)
-      .set({ lastUsedAt: new Date() })
-      .where(eq(apiTokens.id, row.id))
-      .then(() => {})
-      .catch(() => {});
-
-    const plaintext = decryptStoredEmail(row);
-    if (plaintext === null) {
-      return c.json({ error: 'Invalid API token' }, 401);
+    // Update last_used_at (fire-and-forget), at most every few minutes: an
+    // UPDATE on every integration poll is write amplification for a value
+    // only shown at minute granularity.
+    if (!row.lastUsedAt || Date.now() - row.lastUsedAt.getTime() > 5 * 60_000) {
+      db.update(apiTokens)
+        .set({ lastUsedAt: new Date() })
+        .where(eq(apiTokens.id, row.id))
+        .then(() => {})
+        .catch(() => {});
     }
-    c.set('apiTokenEmail', plaintext);
+
+    // api_tokens' email columns are NOT NULL, so this always decrypts.
+    c.set('apiTokenEmail', decryptEmail(row.emailCiphertext, row.emailIv));
     c.set('apiTokenEmailLookup', row.emailLookup);
     c.set('apiTokenId', row.id);
     await next();

@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@solidjs/testing-library';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@solidjs/testing-library';
+import { createSignal } from 'solid-js';
 import type { Scratchpad } from '@plainspace/shared';
 
 const { api } = vi.hoisted(() => ({
@@ -22,6 +23,10 @@ const pad = {
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z',
 } as Scratchpad;
+
+beforeEach(() => {
+  api.updateScratchpad.mockClear();
+});
 
 describe('ScratchpadCard', () => {
   it('exposes its title as a section heading and connects the collapse control to its body', () => {
@@ -46,5 +51,36 @@ describe('ScratchpadCard', () => {
     fireEvent.click(screen.getByTestId('scratchpad-content'));
 
     expect(screen.getByRole('textbox', { name: 'Scratchpad notes' })).toBeTruthy();
+  });
+
+  it('does not save an untouched draft over a collaborator’s newer text on blur', async () => {
+    const [current, setCurrent] = createSignal({ ...pad, content: 'mine' });
+    render(() => (
+      <ScratchpadCard pad={current()} members={[]} editingMemberIds={[]} slug="weekend" myId="me" />
+    ));
+
+    fireEvent.click(screen.getByTestId('scratchpad-content'));
+    setCurrent({ ...pad, content: 'theirs' });
+    fireEvent.blur(screen.getByTestId('scratchpad-textarea'));
+    await Promise.resolve();
+
+    expect(api.updateScratchpad).not.toHaveBeenCalled();
+  });
+
+  it('saves typed text on blur', async () => {
+    render(() => (
+      <ScratchpadCard pad={pad} members={[]} editingMemberIds={[]} slug="weekend" myId="me" />
+    ));
+
+    fireEvent.click(screen.getByTestId('scratchpad-content'));
+    const textarea = screen.getByTestId('scratchpad-textarea');
+    fireEvent.input(textarea, { target: { value: 'groceries' } });
+    fireEvent.blur(textarea);
+
+    await waitFor(() =>
+      expect(api.updateScratchpad).toHaveBeenCalledWith('weekend', 'scratchpad-1', {
+        content: 'groceries',
+      }),
+    );
   });
 });

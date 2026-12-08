@@ -18,6 +18,7 @@ packages/e2e/screenshots/
 .worktrees/
 uploads/
 .claude/settings.local.json
+.claude/scheduled_tasks.lock
 .claude/agents
 .claude/commands
 .claude/skills

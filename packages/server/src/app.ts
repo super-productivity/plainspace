@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { bodyLimit } from 'hono/body-limit';
+import { HTTPException } from 'hono/http-exception';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { projectRoutes } from './routes/projects.js';
 import { integrationRoutes } from './routes/integration.js';
@@ -35,6 +36,10 @@ export function createApp() {
   );
 
   app.onError((err, c) => {
+    // A custom onError replaces Hono's default, which is what normally turns a
+    // thrown HTTPException into its response — keep that, as JSON like every
+    // other API error, instead of logging it as a 500.
+    if (err instanceof HTTPException) return c.json({ error: err.message }, err.status);
     console.error(`[${c.req.method} ${c.req.path}]`, err);
     return c.json({ error: 'Internal error' }, 500);
   });

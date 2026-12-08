@@ -70,7 +70,13 @@ export class SSEManager {
     const memberClients = [...clients].filter((c) => c.memberId === memberId);
     while (memberClients.length >= MAX_STREAMS_PER_MEMBER) {
       const oldest = memberClients.shift()!;
-      this.removeClientFromSet(projectId, clients, oldest, { closeStream: true });
+      // Tell it why first (removal ends the route's stream before a later write
+      // could land): a client that just saw its stream drop reconnects, which
+      // would evict the member's next-oldest stream, and so on forever (4
+      // tabs/devices ≈ one reconnect a second). Removal is idempotent.
+      const evict = () =>
+        this.removeClientFromSet(projectId, clients, oldest, { closeStream: true });
+      void writeWithTimeout(oldest, { event: 'stream.evicted', data: '{}' }).then(evict, evict);
     }
 
     clients.add(client);

@@ -217,7 +217,6 @@
   }
 
   .localEmailRow,
-  .sectionHeader,
   .dangerZone {
     flex-direction: column;
   }

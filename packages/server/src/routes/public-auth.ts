@@ -24,6 +24,7 @@ import {
   CODE_REQUEST_WINDOW_MS,
   isValidEmail,
   generateCode,
+  allowCreationCodeAttempt,
 } from '../lib/email-codes.js';
 
 const PER_IP_WINDOW_MS = 15 * 60 * 1000;
@@ -184,14 +185,6 @@ publicAuthRoutes.post('/request-creation-code', async (c) => {
   });
 });
 
-// Per-email attempt cap for /connect (§10.1). This endpoint mints an
-// account-wide PAT and revokes the victim's active token on a hit, so a plain
-// per-IP limit lets N proxied IPs = N× guesses at a 6-digit code. Counting every
-// attempt per email (blind index) — mirroring verification.ts's email-keyed cap —
-// bounds total guesses regardless of IP; the 2-min re-plant cooldown does the rest.
-const CONNECT_ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
-const CONNECT_ATTEMPT_EMAIL_LIMIT = 5;
-
 // Issue a member session token for a verified membership of this email so a
 // device that just proved email ownership (a valid code) resolves warm — signed
 // into one of its Spaces — instead of landing on the join form and being asked
@@ -230,15 +223,8 @@ publicAuthRoutes.post('/connect', async (c) => {
   const { code, force } = parsed.data;
   const lookup = emailIndex(email);
 
-  // §10.1: per-email cap counted BEFORE the code check, so wrong guesses count
-  // toward it and a valid guess after the cap is still refused.
-  if (
-    !checkRateLimit(
-      `connect-code-email:${lookup.toString('hex')}`,
-      CONNECT_ATTEMPT_EMAIL_LIMIT,
-      CONNECT_ATTEMPT_WINDOW_MS,
-    )
-  ) {
+  // §10.1: per-email cap counted BEFORE the code check (see allowCreationCodeAttempt).
+  if (!allowCreationCodeAttempt(lookup)) {
     return c.json({ error: 'Too many attempts, please try again later' }, 429);
   }
 

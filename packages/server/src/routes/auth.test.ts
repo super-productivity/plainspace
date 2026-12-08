@@ -1,4 +1,12 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+// Stub only the SMTP send: under NODE_ENV=test it fails, and request-login-code's
+// failure handler then deletes the code row out from under the test.
+vi.mock('../services/email.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../services/email.js')>()),
+  sendVerificationCode: vi.fn().mockResolvedValue(undefined),
+}));
+
 import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { TOS_VERSION } from '@plainspace/shared';
@@ -107,6 +115,53 @@ describe('POST /api/projects/:slug/auth/verify-login-code — additive sessions'
       .from(memberTokens)
       .where(eq(memberTokens.memberId, memberId));
     expect(sessions).toHaveLength(2);
+  });
+});
+
+describe('login-code rate limits', () => {
+  let ip = 1;
+  const freshEnv = () =>
+    ({
+      incoming: {
+        socket: { remoteAddress: `10.88.0.${ip++}`, remotePort: 1, remoteFamily: 'IPv4' },
+      },
+    }) as unknown as Parameters<typeof app.request>[2];
+  const post = (slug: string, path: string, body: object) =>
+    app.request(
+      `/api/projects/${slug}/auth/${path}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      freshEnv(),
+    );
+
+  it("a stranger's Space can't lock a victim out of email sign-in", async () => {
+    const email = `victim-${randomBytes(4).toString('hex')}@example.com`;
+    const { project: home } = await createProject('Victim Space');
+    await verifiedMemberWithToken(home.id, email);
+    const { project: attacker } = await createProject('Attacker Space');
+
+    // Burn attempts against the victim's email from a Space they're not in.
+    expect((await post(attacker.slug, 'request-login-code', { email })).status).toBe(200);
+    const statuses = [];
+    for (let i = 0; i < 6; i++) {
+      statuses.push(
+        (await post(attacker.slug, 'verify-login-code', { email, code: '000000' })).status,
+      );
+    }
+    expect(statuses.at(-1)).toBe(429);
+
+    // The victim still gets a code and can redeem it.
+    expect((await post(home.slug, 'request-login-code', { email })).status).toBe(200);
+    const [pending] = await db
+      .select()
+      .from(loginVerifications)
+      .where(eq(loginVerifications.projectId, home.id));
+    expect(pending?.code).toMatch(/^\d{6}$/);
+    const res = await post(home.slug, 'verify-login-code', { email, code: pending.code });
+    expect(res.status).toBe(200);
   });
 });
 

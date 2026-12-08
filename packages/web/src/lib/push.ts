@@ -125,25 +125,29 @@ export async function ensurePushSubscription(slug: string): Promise<void> {
 }
 
 /**
- * Unsubscribes the browser's current PushSubscription when `leavingSlug` is
- * the LAST Space known on this device. Call this before `clearIdentity()` so
- * that the next user on a shared browser gets a fresh endpoint instead of
- * inheriting the previous member's subscription. The server-side row is left
- * to 410-cleanup (after `deleteSelf` cascade) or to the next sweep that tries
- * to push to the now-defunct endpoint. Best-effort: silently no-ops if web
- * push isn't supported or no subscription exists.
+ * Stops pushes to this browser for the member of `leavingSlug`: deletes the
+ * server-side subscription row for this browser's endpoint (so a signed-out
+ * member on a shared browser stops receiving task text), and unsubscribes the
+ * browser when `leavingSlug` is the LAST Space known on this device, so the
+ * next user gets a fresh endpoint. Call it before `clearIdentity()` — the
+ * token is read synchronously, so callers need not await it. Best-effort:
+ * silently no-ops if web push isn't supported or no subscription exists.
  */
 export async function clearPushSubscription(leavingSlug: string): Promise<void> {
+  const token = getToken(leavingSlug);
   // The browser holds ONE PushSubscription per origin, shared by every Space
   // on this device. Unsubscribing on a one-Space exit would point the other
   // Spaces' server-side subscription rows at a dead endpoint and silently
   // degrade their reminders to email — so only unsubscribe when no other
   // Space identity remains.
-  if (listKnownSpaces().some((s) => s.slug !== leavingSlug)) return;
+  const isLastSpace = !listKnownSpaces().some((s) => s.slug !== leavingSlug);
   if (!supportsWebPush()) return;
   const reg = await navigator.serviceWorker.getRegistration().catch(() => null);
   if (!reg) return;
   const sub = await reg.pushManager.getSubscription().catch(() => null);
   if (!sub) return;
-  await sub.unsubscribe().catch(() => undefined);
+  if (token) {
+    await api.deletePushSubscription(leavingSlug, sub.endpoint, token).catch(() => undefined);
+  }
+  if (isLastSpace) await sub.unsubscribe().catch(() => undefined);
 }

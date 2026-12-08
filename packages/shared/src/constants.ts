@@ -31,6 +31,10 @@ export const MAX_ITEMS_PER_PROJECT = 500;
 export const SSE_KEEPALIVE_MS = 30_000;
 
 export const POSITION_GAP = 1000;
+// Ceiling for client-supplied item positions. Far below int4's 2^31-1 so the
+// server's `max(position) + POSITION_GAP` on create can never overflow (the
+// per-project item cap keeps real lists many orders of magnitude below it).
+export const MAX_ITEM_POSITION = 1_000_000_000;
 
 export const SLUG_LENGTH = 22;
 export const TOKEN_LENGTH = 21;

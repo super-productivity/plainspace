@@ -105,8 +105,9 @@ test('saved email prefills join and in-Space email forms', async ({ page }) => {
 
 test('advanced API token state survives hiding and showing Advanced', async ({ page }) => {
   const email = `token-admin-${Date.now()}@test.local`;
-  const { project, member, token } = await createProjectViaApi('Token Space', 'Alice', email);
-  await verifyMemberViaApi(project.slug, token, email);
+  const created = await createProjectViaApi('Token Space', 'Alice', email);
+  const { project, member } = created;
+  const token = await verifyMemberViaApi(project.slug, created.token, email);
 
   await page.goto('/');
   await seedIdentity(page, project.slug, token, member.id);

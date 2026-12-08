@@ -9,16 +9,16 @@ import { seedIdentity, seedPlainspaceEmail } from '../helpers/fixtures';
 // verified Space and point the witness key at it.
 async function seedVerifiedWitness(page: import('@playwright/test').Page, email: string) {
   const home = await createProjectViaApi('Home Space', 'Owner', email);
-  await verifyMemberViaApi(home.project.slug, home.token, email);
+  const token = await verifyMemberViaApi(home.project.slug, home.token, email);
 
   await page.goto('/');
-  await seedIdentity(page, home.project.slug, home.token, home.member.id, 'Home Space');
+  await seedIdentity(page, home.project.slug, token, home.member.id, 'Home Space');
   await seedPlainspaceEmail(page, email);
   await page.evaluate(
     (slug) => localStorage.setItem('spaces:verifiedWitness', slug),
     home.project.slug,
   );
-  return home;
+  return { ...home, token };
 }
 
 test('create a second Space without re-entering a code', async ({ page }) => {

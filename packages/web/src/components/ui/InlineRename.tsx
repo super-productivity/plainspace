@@ -4,9 +4,9 @@ interface InlineRenameProps {
   /** Initial text, seeded once. Later changes to this value are ignored so a
    *  concurrent edit elsewhere can't overwrite what the user is typing. */
   value: string;
-  /** Trimmed text, on Enter or blur. The caller decides whether it changed. */
+  /** Trimmed text, on Enter or blur — only when it differs from the seed. */
   onCommit: (value: string) => void;
-  /** On Escape. */
+  /** On Escape, or Enter/blur with the seed unchanged. */
   onCancel: () => void;
   class?: string;
   ariaLabel: string;
@@ -19,7 +19,8 @@ interface InlineRenameProps {
 // in-progress typing. Used by checklist (ListCard) and poll/timeslot (PanelCard)
 // headers so the focus + commit-ordering logic lives in one place.
 export default function InlineRename(props: InlineRenameProps) {
-  const [draft, setDraft] = createSignal(untrack(() => props.value));
+  const seed = untrack(() => props.value);
+  const [draft, setDraft] = createSignal(seed);
   let ref: HTMLInputElement | undefined;
   // Guards the blur that fires as the field unmounts after Enter/Escape, so the
   // action can't run twice.
@@ -30,10 +31,14 @@ export default function InlineRename(props: InlineRenameProps) {
     ref?.select();
   });
 
+  // Compared to the seed, not the live `value`: committing an untouched draft
+  // would revert a rename someone else saved meanwhile.
   function commit() {
     if (settled) return;
     settled = true;
-    props.onCommit(draft().trim());
+    const value = draft().trim();
+    if (value === seed) props.onCancel();
+    else props.onCommit(value);
   }
   function cancel() {
     if (settled) return;

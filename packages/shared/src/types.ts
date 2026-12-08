@@ -198,7 +198,6 @@ export type SSEEvent =
   | { event: 'item.updated'; data: { item: Item; memberId: string | null } }
   | { event: 'item.deleted'; data: { itemId: string; memberId: string } }
   | { event: 'item.restored'; data: { item: Item; memberId: string } }
-  | { event: 'list.updated'; data: { list: List; memberId: string } }
   | { event: 'scratchpad.updated'; data: { scratchpad: Scratchpad; memberId: string } }
   | {
       event: 'scratchpad.editing';
@@ -217,6 +216,11 @@ export type SSEEvent =
   // its now-dead token and leaves. Carries the projectId only — the rest is gone.
   | { event: 'project.deleted'; data: { projectId: string } }
   | { event: 'presence'; data: { online: string[] } }
+  // Sent to a stream right before the server closes it because the same member
+  // opened a newer stream past the per-member cap. The client must not
+  // auto-reconnect (that would evict the next stream, forever); it reconnects
+  // when its tab becomes visible again.
+  | { event: 'stream.evicted'; data: Record<string, never> }
   | { event: 'activity'; data: { entry: ActivityEntry } }
   | { event: 'panel.created'; data: { panel: PanelView; memberId: string } }
   | { event: 'panel.updated'; data: { panel: PanelView; memberId: string } }

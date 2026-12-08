@@ -1,6 +1,7 @@
 // Tiny in-memory IP rate limiter. Single-instance only; if we ever scale
 // horizontally this must move to Redis or the DB.
 import type { Context } from 'hono';
+import { isIPv6 } from 'node:net';
 import { getConnInfo } from '@hono/node-server/conninfo';
 
 type Bucket = { count: number; resetAt: number };
@@ -40,7 +41,24 @@ sweepInterval.unref();
 // otherwise clients can spoof it freely and bypass every IP-keyed limit.
 const trustProxy = process.env.TRUST_PROXY === '1';
 
+// The client's rate-limit identity (only ever used as a bucket key).
 export function getClientIp(c: Context): string {
+  return ipv6Prefix(rawClientIp(c));
+}
+
+// An IPv6 host usually controls a whole /64 (often more), so per-address
+// buckets would let one VPS rotate source addresses past every per-IP limit.
+// Key IPv6 by its /64; IPv4 (incl. IPv4-mapped) stays per address.
+export function ipv6Prefix(ip: string): string {
+  if (!isIPv6(ip) || ip.startsWith('::ffff:')) return ip;
+  const [head, tail = ''] = ip.split('::');
+  const h = head ? head.split(':') : [];
+  const t = tail ? tail.split(':') : [];
+  const groups = [...h, ...Array<string>(8 - h.length - t.length).fill('0'), ...t];
+  return `${groups.slice(0, 4).join(':')}::/64`;
+}
+
+function rawClientIp(c: Context): string {
   if (trustProxy) {
     const xff = c.req.header('x-forwarded-for');
     if (xff) {
@@ -77,6 +95,9 @@ export function rateLimitEmailKey(email: string): string {
   const normalized = email.trim().toLowerCase();
   const at = normalized.indexOf('@');
   if (at < 0) return normalized;
-  const local = normalized.slice(0, at).split('+')[0];
-  return `${local}${normalized.slice(at)}`;
+  const domain = normalized.slice(at);
+  let local = normalized.slice(0, at).split('+')[0];
+  // Gmail ignores dots in the local part, so `j.ohn@` and `jo.hn@` are the same inbox.
+  if (domain === '@gmail.com' || domain === '@googlemail.com') local = local.replaceAll('.', '');
+  return `${local}${domain}`;
 }

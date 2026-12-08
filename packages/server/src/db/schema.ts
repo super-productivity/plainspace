@@ -189,9 +189,14 @@ export const lists = pgTable(
   // Partial unique: at most one primary list per project. Checklist lists
   // (panel_id set) are unconstrained -- bounded only by MAX_PANELS_PER_PROJECT.
   (table) => [
+    index('idx_lists_project').on(table.projectId),
     uniqueIndex('idx_lists_project_primary')
       .on(table.projectId)
       .where(sql`${table.panelId} IS NULL`),
+    // Project loads and panel deletes look checklist lists up by panel.
+    index('idx_lists_panel')
+      .on(table.panelId)
+      .where(sql`${table.panelId} IS NOT NULL`),
   ],
 );
 
@@ -245,6 +250,10 @@ export const items = pgTable(
   (table) => [
     index('idx_items_list').on(table.listId),
     index('idx_items_project').on(table.projectId),
+    // Integration polls filter by assignee across all of a person's Spaces.
+    index('idx_items_assigned_to')
+      .on(table.assignedTo)
+      .where(sql`assigned_to IS NOT NULL`),
     // Partial index for the sweep's per-tick claim (due reminders). Fired rows
     // keep remind_at and stay in this index until checked off; the claim filters
     // out already-notified ones by notified_at — acceptable at single-node scale
@@ -423,7 +432,11 @@ export const activity = pgTable(
     meta: jsonb('meta').notNull().default({}),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (table) => [index('idx_activity_project_created').on(table.projectId, table.createdAt)],
+  (table) => [
+    index('idx_activity_project_created').on(table.projectId, table.createdAt),
+    // Item deletes scrub the item's activity rows by target.
+    index('idx_activity_target').on(table.targetId),
+  ],
 );
 
 // Generic panel framework: `panels` owns layout (type + ordering), per-type

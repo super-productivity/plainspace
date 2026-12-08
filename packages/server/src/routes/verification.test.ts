@@ -9,10 +9,13 @@ vi.mock('../services/email.js', async (importOriginal) => ({
 
 import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
+import postgres from 'postgres';
 import { createApp } from '../app.js';
 import { db } from '../db/connection.js';
 import { emailVerifications, items, members } from '../db/schema.js';
+import { encryptedEmailFields } from '../lib/email-crypto.js';
 import { addItem, authedMember, createProject } from '../../test/helpers.js';
+import { sendVerificationCode } from '../services/email.js';
 
 const app = createApp();
 
@@ -97,10 +100,16 @@ describe('POST /api/projects/:slug/auth/verify', () => {
     // The caller gets its own (unmasked) email back in the current-user shape.
     const body = (await res.json()) as {
       member: { id: string; emailVerified: boolean; email: string | null };
+      token: string;
     };
     expect(body.member.id).toBe(guest.id);
     expect(body.member.emailVerified).toBe(true);
     expect(body.member.email).toBe(email);
+    // Session-fixation defense: every pre-verification session (including any
+    // copy of this token handed out via a #claim link) is revoked; only the
+    // fresh token returned here works.
+    expect((await authed(project.slug, body.token, env)).status).toBe(200);
+    expect((await authed(project.slug, token, env)).status).toBe(401);
 
     const [row] = await memberRows(guest.id);
     expect(row.emailVerified).toBe(true);
@@ -141,6 +150,60 @@ describe('POST /api/projects/:slug/auth/verify', () => {
       .from(emailVerifications)
       .where(eq(emailVerifications.memberId, guest.id));
     expect(pending.usedAt).toBeNull();
+  });
+
+  it("returns 409 'merge-available' (not 500) when a concurrent verifier wins the unique index", async () => {
+    const env = freshConnEnv();
+    const { project } = await createProject();
+    const { member: rival } = await authedMember(project.id);
+    const { member: guest, token } = await authedMember(project.id);
+    const email = uniqueEmail();
+    const code = await requestCode(project.slug, token, email, guest.id, env);
+
+    // Hold the rival's verification uncommitted so /verify's collision check
+    // passes and its UPDATE blocks on idx_members_project_email_verified.
+    const raw = postgres(process.env.DATABASE_URL!, { max: 2 });
+    let pending!: Promise<Response>;
+    await raw.begin(async (sql) => {
+      const f = encryptedEmailFields(email);
+      await sql`UPDATE members SET email_ciphertext = ${f.emailCiphertext}, email_iv = ${f.emailIv},
+        email_lookup = ${f.emailLookup}, email_verified = true WHERE id = ${rival.id}`;
+      pending = post(project.slug, 'verify', token, { code }, env);
+      await vi.waitFor(
+        async () => {
+          const [{ n }] = await raw`SELECT count(*)::int AS n FROM pg_locks WHERE NOT granted`;
+          expect(n).toBeGreaterThan(0);
+        },
+        { timeout: 5000 },
+      );
+    });
+    const res = await pending;
+    await raw.end();
+
+    expect(res.status).toBe(409);
+    expect(((await res.json()) as { code: string }).code).toBe('merge-available');
+    // Nothing committed for the loser: still unverified, sessions intact.
+    expect((await memberRows(guest.id))[0].emailVerified).toBe(false);
+    expect((await authed(project.slug, token, env)).status).toBe(200);
+  });
+});
+
+describe('POST /api/projects/:slug/auth/request-verification', () => {
+  it('refunds the per-email throttle and drops the code when the email send fails', async () => {
+    const env = freshConnEnv();
+    const { project } = await createProject();
+    const { member: guest, token } = await authedMember(project.id);
+    const email = uniqueEmail();
+
+    vi.mocked(sendVerificationCode).mockRejectedValueOnce(new Error('SMTP send failed: EENVELOPE'));
+    const failed = await post(project.slug, 'request-verification', token, { email }, env);
+    expect(failed.status).toBe(500);
+    expect(
+      await db.select().from(emailVerifications).where(eq(emailVerifications.memberId, guest.id)),
+    ).toHaveLength(0);
+
+    // The retry isn't 429'd by the 2-minute per-email / per-member windows.
+    await requestCode(project.slug, token, email, guest.id, env);
   });
 });
 
@@ -259,7 +322,11 @@ describe('POST /api/projects/:slug/auth/connect-verified', () => {
     expect(body.member.id).toBe(guest.id);
     expect(body.member.emailVerified).toBe(true);
     expect(body.member.email).toBe(email);
-    expect(body.token).toBeUndefined(); // plain verify: no session rotation
+    // Session-fixation defense: verifying rotates the member's sessions, so
+    // any other holder of the old token (e.g. a #claim link) loses it.
+    expect(body.token).toBeTruthy();
+    expect((await authed(project.slug, body.token!, env)).status).toBe(200);
+    expect((await authed(project.slug, token, env)).status).toBe(401);
 
     const [row] = await memberRows(guest.id);
     expect(row.emailVerified).toBe(true);

@@ -11,7 +11,7 @@ import type { TermsStatusResponse } from '../lib/api';
 
 type Api = (typeof import('../lib/api'))['api'];
 
-const { api, navigate, addToast, hasIdentity } = vi.hoisted(() => ({
+const { api, navigate, addToast, hasIdentity, identity } = vi.hoisted(() => ({
   api: {
     getTermsStatus: vi.fn<Api['getTermsStatus']>(),
     getProject: vi.fn<Api['getProject']>(),
@@ -24,6 +24,15 @@ const { api, navigate, addToast, hasIdentity } = vi.hoisted(() => ({
   navigate: vi.fn(),
   addToast: vi.fn(),
   hasIdentity: vi.fn(() => true),
+  identity: {
+    getToken: vi.fn<(slug: string) => string | null>(),
+    getPlainspaceEmail: vi.fn<() => string>(),
+    parseClaim: vi.fn<(hash: string) => { token: string; memberId: string } | null>(),
+    parseLoginLink: vi.fn<(hash: string) => { email: string; code: string } | null>(),
+    saveIdentity: vi.fn(),
+    savePlainspaceEmail: vi.fn(),
+    saveVerifiedWitnessSlug: vi.fn(),
+  },
 }));
 
 vi.mock('@solidjs/router', () => ({
@@ -41,12 +50,8 @@ vi.mock('../lib/api', async () => {
   return { ApiError: actual.ApiError, api };
 });
 vi.mock('../lib/identity', () => ({
+  ...identity,
   hasIdentity,
-  savePlainspaceEmail: vi.fn(),
-  saveVerifiedWitnessSlug: vi.fn(),
-  parseClaim: () => null,
-  parseLoginLink: () => null,
-  saveIdentity: vi.fn(),
   setLastOpenSpace: vi.fn(),
   updateIdentityName: vi.fn(),
 }));
@@ -58,7 +63,7 @@ vi.mock('../lib/sse', () => ({
   disconnectSSE: vi.fn(),
   handleUnauthorized: vi.fn(),
 }));
-vi.mock('../lib/toast', () => ({ toasts: () => [], addToast, dismissToast: vi.fn() }));
+vi.mock('../lib/toast', () => ({ addToast }));
 vi.mock('../components/layout/Shell', () => ({
   default: (props: { children?: JSX.Element }) => <div>{props.children}</div>,
 }));
@@ -89,7 +94,6 @@ vi.mock('../components/panels/PanelColumn', () => ({
 vi.mock('../components/activity/ActivityFeed', () => ({
   default: () => <button data-testid="activity-feed">activity</button>,
 }));
-vi.mock('../components/shared/Toast', () => ({ default: () => null }));
 vi.mock('../components/ui', async () => {
   const { default: Dialog } =
     await vi.importActual<typeof import('../components/ui/Dialog')>('../components/ui/Dialog');
@@ -232,6 +236,10 @@ beforeEach(() => {
   for (const mock of Object.values(api)) mock.mockReset();
   resetState();
   hasIdentity.mockReturnValue(true);
+  identity.getToken.mockReturnValue(null);
+  identity.getPlainspaceEmail.mockReturnValue('');
+  identity.parseClaim.mockReturnValue(null);
+  identity.parseLoginLink.mockReturnValue(null);
   document.title = 'Previous page';
   api.getTermsStatus.mockReturnValue(new Promise(() => {}));
   // Dialog's focus trap skips elements with no client rects, which jsdom always
@@ -416,5 +424,80 @@ describe('Project page structure', () => {
 
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(navigate).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('Project hand-off links', () => {
+  it('adopts a claim link when this device has no identity for the Space', () => {
+    hasIdentity.mockReturnValueOnce(false);
+    identity.parseClaim.mockReturnValue({ token: 'tok', memberId: 'member-1' });
+    render(() => <Project />);
+
+    expect(identity.saveIdentity).toHaveBeenCalledWith('weekend', 'tok', 'member-1');
+  });
+
+  it('does not let a claim link replace this device’s session, even for the same member id', () => {
+    // The link's memberId is attacker-chosen: a co-member can name ours.
+    identity.getToken.mockReturnValue('mine');
+    identity.parseClaim.mockReturnValue({ token: 'planted', memberId: 'member-1' });
+    render(() => <Project />);
+
+    expect(identity.saveIdentity).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(expect.stringContaining('already signed in'));
+  });
+
+  it('ignores a claim link for the session already stored here', () => {
+    identity.getToken.mockReturnValue('tok');
+    identity.parseClaim.mockReturnValue({ token: 'tok', memberId: 'member-1' });
+    render(() => <Project />);
+
+    expect(identity.saveIdentity).not.toHaveBeenCalled();
+    expect(addToast).not.toHaveBeenCalled();
+  });
+
+  it('redeems a login link without repointing a device account saved for another email', async () => {
+    identity.getPlainspaceEmail.mockReturnValue('maya@example.com');
+    identity.parseLoginLink.mockReturnValue({ email: 'sam@example.com', code: '123456' });
+    api.verifyLoginCode.mockResolvedValue({
+      member: projectData().members[0],
+      token: 'tok',
+      otherSpaces: [{ slug: 'other', token: 'tok-2', memberId: 'm2', name: 'Other' }],
+    });
+    render(() => <Project />);
+
+    await waitFor(() =>
+      expect(identity.saveIdentity).toHaveBeenCalledWith('other', 'tok-2', 'm2', 'Other'),
+    );
+    expect(identity.saveIdentity).toHaveBeenCalledWith('weekend', 'tok', 'member-1');
+    expect(identity.savePlainspaceEmail).not.toHaveBeenCalled();
+    expect(identity.saveVerifiedWitnessSlug).not.toHaveBeenCalled();
+  });
+
+  it('saves the account email and witness from a login link for the same email', async () => {
+    identity.getPlainspaceEmail.mockReturnValue('Maya@example.com');
+    identity.parseLoginLink.mockReturnValue({ email: 'maya@example.com', code: '123456' });
+    api.verifyLoginCode.mockResolvedValue({
+      member: projectData().members[0],
+      token: 'tok',
+      otherSpaces: [],
+    });
+    render(() => <Project />);
+
+    await waitFor(() =>
+      expect(identity.savePlainspaceEmail).toHaveBeenCalledWith('maya@example.com'),
+    );
+    expect(identity.saveVerifiedWitnessSlug).toHaveBeenCalledWith('weekend');
+  });
+});
+
+describe('Project terms gate', () => {
+  // '/' would bounce straight back here via Home's last-open-Space redirect.
+  it('leaves the gate for the Spaces list, not the home redirect', async () => {
+    api.getTermsStatus.mockResolvedValue(requiredTermsStatus);
+    render(() => <Project />);
+
+    fireEvent.click(await screen.findByRole('button', { name: 'Leave for now' }));
+
+    expect(navigate).toHaveBeenCalledWith('/spaces');
   });
 });

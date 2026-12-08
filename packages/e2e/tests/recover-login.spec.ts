@@ -139,14 +139,14 @@ test('people panel lists a Space the verified email belongs to without a local t
 }) => {
   const email = `panel-${Date.now()}@test.local`;
   const home = await createProjectViaApi('Home Space', 'Owner', email);
-  await verifyMemberViaApi(home.project.slug, home.token, email);
+  const homeToken = await verifyMemberViaApi(home.project.slug, home.token, email);
   const faraway = await createProjectViaApi('Faraway Space', 'Owner', email);
   await verifyMemberViaApi(faraway.project.slug, faraway.token, email);
 
   // This device only has a local token for Home Space (Faraway was joined
   // elsewhere). The panel should still surface Faraway via the server lookup.
   await page.goto('/');
-  await seedIdentity(page, home.project.slug, home.token, home.member.id, 'Home Space');
+  await seedIdentity(page, home.project.slug, homeToken, home.member.id, 'Home Space');
 
   await page.goto(`/${home.project.slug}`);
   await expect(page.getByTestId('project-name')).toHaveText('Home Space');
@@ -167,8 +167,8 @@ test('a recovery on another device leaves this device signed in (additive sessio
 }) => {
   const email = `multi-device-${Date.now()}@test.local`;
   const result = await createProjectViaApi('Shared Space', 'Owner', email);
-  const { project, member, token } = result;
-  await verifyMemberViaApi(project.slug, token, email);
+  const { project, member } = result;
+  const token = await verifyMemberViaApi(project.slug, result.token, email);
 
   // This device holds a session and the saved email.
   await page.goto('/');
@@ -201,7 +201,7 @@ test('a recovery on another device leaves this device signed in (additive sessio
 test('my-spaces is self-scoped: 401 unauthenticated, [] for an unverified member', async () => {
   const email = `scoped-${Date.now()}@test.local`;
   const space = await createProjectViaApi('Scoped Space', 'Owner', email);
-  await verifyMemberViaApi(space.project.slug, space.token, email);
+  const ownerToken = await verifyMemberViaApi(space.project.slug, space.token, email);
   const path = `${API_BASE}/projects/${space.project.slug}/auth/my-spaces`;
 
   // Unauthenticated callers are rejected.
@@ -214,7 +214,7 @@ test('my-spaces is self-scoped: 401 unauthenticated, [] for an unverified member
   expect(((await guestRes.json()) as { spaces: unknown[] }).spaces).toEqual([]);
 
   // The verified member sees their own Space.
-  const ownerRes = await fetch(path, { headers: { Authorization: `Bearer ${space.token}` } });
+  const ownerRes = await fetch(path, { headers: { Authorization: `Bearer ${ownerToken}` } });
   const ownerBody = (await ownerRes.json()) as { spaces: { slug: string }[] };
   expect(ownerBody.spaces.map((s) => s.slug)).toContain(space.project.slug);
 });

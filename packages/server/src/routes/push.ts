@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { and, eq } from 'drizzle-orm';
 import { PushSubscriptionSchema } from '@plainspace/shared';
 import { db } from '../db/connection.js';
 import { pushSubscriptions } from '../db/schema.js';
@@ -60,5 +61,24 @@ pushRoutes.put('/subscription', authMiddleware, async (c) => {
       },
     });
 
+  return c.body(null, 204);
+});
+
+// DELETE /api/projects/:slug/push/subscription — Drop the current member's
+// subscription for this browser's endpoint. Called on sign-out/leave so a
+// shared browser stops receiving the departed member's pushes (task text,
+// Space name) while other Spaces stored on it keep theirs.
+pushRoutes.delete('/subscription', authMiddleware, async (c) => {
+  const member = c.get('member');
+  const body = await readJson(c);
+  const endpoint = (body as { endpoint?: unknown } | null)?.endpoint;
+  if (typeof endpoint !== 'string' || !endpoint) {
+    return c.json({ error: 'endpoint is required' }, 422);
+  }
+  await db
+    .delete(pushSubscriptions)
+    .where(
+      and(eq(pushSubscriptions.memberId, member.id), eq(pushSubscriptions.endpoint, endpoint)),
+    );
   return c.body(null, 204);
 });

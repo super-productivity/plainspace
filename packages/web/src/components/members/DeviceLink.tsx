@@ -8,6 +8,7 @@ import styles from './DeviceLink.module.css';
 interface DeviceLinkProps {
   slug: string;
   myId: string;
+  emailVerified: boolean;
 }
 
 export default function DeviceLink(props: DeviceLinkProps) {
@@ -23,7 +24,10 @@ export default function DeviceLink(props: DeviceLinkProps) {
   // Only generate the QR after the user clicks "Show" so the image isn't
   // rendered into the DOM for any onlooker.
   const [qrDataUrl] = createResource(
-    () => (shown() ? claimUrl() : null),
+    () => {
+      void props.emailVerified; // verifying rotates the token baked into the link
+      return shown() ? claimUrl() : null;
+    },
     async (url) => QRCode.toDataURL(url, { margin: 1, width: 400 }),
   );
 

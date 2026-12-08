@@ -6,6 +6,7 @@ import Join from './routes/Join';
 import NotFound from './routes/NotFound';
 import Footer from './components/layout/Footer';
 import PWAUpdateToast from './components/shared/PWAUpdateToast';
+import { ToastHost } from './components/shared/Toast';
 
 const Terms = lazy(() => import('./routes/Terms'));
 const Privacy = lazy(() => import('./routes/Privacy'));
@@ -21,6 +22,7 @@ function RootLayout(props: { children?: JSX.Element }) {
     <>
       {props.children}
       <Footer />
+      <ToastHost />
       <PWAUpdateToast />
     </>
   );

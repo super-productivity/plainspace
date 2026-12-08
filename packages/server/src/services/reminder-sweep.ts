@@ -1,4 +1,4 @@
-import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, isNull, lte, sql } from 'drizzle-orm';
 import webpush, { WebPushError } from 'web-push';
 import { db } from '../db/connection.js';
 import { items, members, projects, pushSubscriptions } from '../db/schema.js';
@@ -89,8 +89,15 @@ async function claimDueReminders(now: Date): Promise<ItemRow[]> {
       SELECT id
       FROM items
       WHERE deleted_at IS NULL AND remind_at IS NOT NULL
+        -- A finished task doesn't remind (checking a one-shot keeps remind_at;
+        -- a recurring one is advanced/reopened before its next fire).
+        AND checked = false
         AND remind_at <= ${nowIso}::timestamptz
         AND (notified_at IS NULL OR notified_at < remind_at)
+      ORDER BY remind_at
+      -- Bounded batch: a backlog drains over a few ticks instead of fanning
+      -- out thousands of sends at once while holding the sweep.
+      LIMIT 500
       FOR UPDATE SKIP LOCKED
     )
     UPDATE items
@@ -216,15 +223,17 @@ async function clearNotified(item: ItemRow): Promise<ItemRow | null> {
 // remind_at past today's occurrence — see items PATCH).
 //
 // Keyed on `remind_at` (the next-occurrence pointer), guarded by an isOccurrence
-// check so a jittered retry instant — which is never in the occurrence set —
-// can't reopen an item the user checked off the same day. Compare-and-set on
+// check so a remind_at outside the occurrence set (e.g. a row left over from the
+// old jittered-retry scheme) can't reopen an item the user checked off that day. Compare-and-set on
 // `checked = true` so a concurrent uncheck isn't clobbered.
 async function reopenDueRecurringItems(now: Date): Promise<void> {
   const candidates = await db.query.items.findMany({
     where: and(
       isNotNull(items.repeat),
       eq(items.checked, true),
-      isNotNull(items.remindAt),
+      // An occurrence's day starts at most ~a day before it, so anything
+      // further out can't be due yet — keeps the per-tick scan bounded.
+      lte(items.remindAt, new Date(now.getTime() + 48 * 60 * 60 * 1000)),
       isNull(items.deletedAt),
     ),
   });
@@ -370,9 +379,14 @@ async function sendPush(
   );
 }
 
+// Push-service statuses that will fail the same way on every retry: 404/410
+// (endpoint gone) and 400/403 (malformed, or VAPID mismatch — e.g. after a key
+// rotation). Retrying those re-armed the reminder every tick, forever.
+const PERMANENT_PUSH_STATUSES = new Set([403, 404, 410]);
+
 // Low-level send + endpoint hygiene, shared by reminders and assignment
-// notifications. A 404/410 means the endpoint is gone — drop the row; the
-// browser re-subscribes on its next ensurePushSubscription() call.
+// notifications. A permanent failure drops the row; the browser re-subscribes
+// on its next ensurePushSubscription() call.
 async function pushToSub(sub: SubRow, payload: string): Promise<DeliveryResult> {
   try {
     await webpush.sendNotification(
@@ -381,10 +395,12 @@ async function pushToSub(sub: SubRow, payload: string): Promise<DeliveryResult> 
         keys: { p256dh: sub.p256dh, auth: sub.auth },
       },
       payload,
+      // web-push has no default timeout; a stalled push service would hold the sweep.
+      { timeout: 10_000 },
     );
     return { delivered: true, transientFailure: false };
   } catch (err) {
-    if (err instanceof WebPushError && (err.statusCode === 404 || err.statusCode === 410)) {
+    if (err instanceof WebPushError && PERMANENT_PUSH_STATUSES.has(err.statusCode)) {
       await db
         .delete(pushSubscriptions)
         .where(

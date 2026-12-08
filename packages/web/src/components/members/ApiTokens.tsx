@@ -1,4 +1,4 @@
-import { createSignal, Show, onMount, onCleanup } from 'solid-js';
+import { createEffect, createSignal, Show, onCleanup } from 'solid-js';
 import type { ApiToken } from '@plainspace/shared';
 import { api } from '../../lib/api';
 import { addToast } from '../../lib/toast';
@@ -23,16 +23,19 @@ export default function ApiTokens(props: ApiTokensProps) {
   const [loading, setLoading] = createSignal(true);
   const [confirm, setConfirm] = createSignal<'regenerate' | 'revoke' | null>(null);
 
-  onMount(async () => {
-    if (props.emailVerified) {
-      try {
-        const result = await api.getApiToken(props.slug);
-        setToken(result.token);
-      } catch {
+  // Whenever the email becomes verified, not just on mount: the section stays
+  // mounted while the user verifies in the People panel, and without the
+  // existing token on screen "Generate" would silently revoke it.
+  createEffect(() => {
+    if (!props.emailVerified) return;
+    setLoading(true);
+    api
+      .getApiToken(props.slug)
+      .then((result) => setToken(result.token))
+      .catch(() => {
         /* tokens panel stays empty on failure */
-      }
-    }
-    setLoading(false);
+      })
+      .finally(() => setLoading(false));
   });
 
   // Creating a token revokes any previous one, so this serves both the initial

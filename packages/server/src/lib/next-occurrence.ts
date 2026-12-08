@@ -142,8 +142,8 @@ function wallClockToUtc(wc: WallClock, tz: string): Date {
   }
 
   // Spring-forward gap: the wall time doesn't exist. Shift to the post-gap
-  // instant — apply the larger (post-transition) offset so the wall time lands
-  // just past the gap.
+  // instant — read it with the pre-transition offset (the smaller of the two in
+  // a spring-forward, east or west of UTC) so it lands just past the gap.
   const post = nominal - Math.min(offBefore, offAfter);
   return new Date(post);
 }

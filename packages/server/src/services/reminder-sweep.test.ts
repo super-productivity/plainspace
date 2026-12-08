@@ -191,6 +191,47 @@ describe('runReminderSweep', () => {
     expect(rows).toHaveLength(0);
   });
 
+  it('drops the subscription on a permanent 403 (VAPID mismatch) instead of retrying forever', async () => {
+    const { WebPushError } = await import('web-push');
+    const { project, listId } = await createProject();
+    const member = await addMember(project.id);
+    await addPushSub(member.id);
+
+    sendNotification.mockRejectedValueOnce(
+      new WebPushError('forbidden', 403, {}, '', 'https://fcm.googleapis.com/fcm/send/x'),
+    );
+    const item = await addItem(listId, project.id, {
+      remindAt: new Date(Date.now() - 60_000),
+      assignedTo: member.id,
+    });
+
+    await runReminderSweep();
+
+    expect(
+      await db.select().from(pushSubscriptions).where(eq(pushSubscriptions.memberId, member.id)),
+    ).toHaveLength(0);
+    // Not re-armed: the next tick doesn't claim it again.
+    const [row] = await db.select().from(items).where(eq(items.id, item.id));
+    expect(row.notifiedAt).not.toBeNull();
+    await runReminderSweep();
+    expect(sendNotification).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not remind about a finished (checked) one-shot task', async () => {
+    const { project, listId } = await createProject();
+    const member = await addMember(project.id);
+    await addPushSub(member.id);
+    await addItem(listId, project.id, {
+      remindAt: new Date(Date.now() - 60_000),
+      assignedTo: member.id,
+      checked: true,
+    });
+
+    await runReminderSweep();
+
+    expect(sendNotification).not.toHaveBeenCalled();
+  });
+
   it('keeps the subscription on other push errors (e.g. transient 5xx)', async () => {
     const { WebPushError } = await import('web-push');
     const { project, listId } = await createProject();

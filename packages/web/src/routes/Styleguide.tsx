@@ -822,8 +822,9 @@ export default function Styleguide() {
         <h2 class={styles.sectionTitle}>Inline Rename</h2>
         <p>
           A heading that becomes an editable field: focuses + selects on mount, commits on Enter or
-          blur, cancels on Escape. The draft is local, so an external update can’t clobber
-          in-progress typing. Used by panel card headers (Rename action).
+          blur (an unchanged draft cancels instead), cancels on Escape. The draft is local, so an
+          external update can’t clobber in-progress typing. Used by panel card headers (Rename
+          action).
         </p>
         <div class={styles.row}>
           <Show

@@ -258,6 +258,38 @@ describe('POST item restore — respects the project size bound', () => {
   });
 });
 
+describe('POST item restore — concurrency', () => {
+  it('lets only one of two concurrent restores succeed (one activity entry)', async () => {
+    const { project, listId } = await createProject();
+    const { token } = await authedMember(project.id);
+    const deleted = await addItem(listId, project.id, { deletedAt: new Date() });
+    const restore = () =>
+      app.request(`/api/projects/${project.slug}/items/${deleted.id}/restore`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+    const statuses = (await Promise.all([restore(), restore()])).map((r) => r.status).sort();
+    expect(statuses).toEqual([200, 404]);
+    const restored = await db.select().from(activity).where(eq(activity.targetId, deleted.id));
+    expect(restored.filter((a) => a.action === 'item.restored')).toHaveLength(1);
+  });
+});
+
+describe('PATCH item — completion activity', () => {
+  it('records item.checked only when the state actually flips', async () => {
+    const { project, listId } = await createProject();
+    const { token } = await authedMember(project.id);
+    const item = await addItem(listId, project.id);
+
+    expect((await patchItem(project.slug, item.id, token, { checked: true })).status).toBe(200);
+    expect((await patchItem(project.slug, item.id, token, { checked: true })).status).toBe(200);
+
+    const rows = await db.select().from(activity).where(eq(activity.targetId, item.id));
+    expect(rows.filter((a) => a.action === 'item.checked')).toHaveLength(1);
+  });
+});
+
 describe('DELETE item — soft delete scrubs activity', () => {
   async function deleteItem(slug: string, itemId: string, token: string): Promise<Response> {
     return app.request(`/api/projects/${slug}/items/${itemId}`, {

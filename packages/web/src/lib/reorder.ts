@@ -1,4 +1,4 @@
-import { POSITION_GAP, type Item } from '@plainspace/shared';
+import { MAX_ITEM_POSITION, POSITION_GAP, type Item } from '@plainspace/shared';
 
 // Concurrent reorders can compute the same midpoint for two different items
 // (the server stores client-supplied positions verbatim), so ties are real.
@@ -16,9 +16,9 @@ export function byPosition(a: Item, b: Item): number {
  *
  * Positions are gap-based integers (server validates `> 0`). The common case
  * is a single midpoint write; only when the gap between neighbors is exhausted
- * (or a top-drop would land at 0) do we fall back to renumbering every open
- * item — rare, since a fresh gap of 1000 survives ~10 repeated bisections at
- * the same spot.
+ * (or a top-drop would land at 0, or a bottom-drop past MAX_ITEM_POSITION) do
+ * we fall back to renumbering every open item — rare, since a fresh gap of
+ * 1000 survives ~10 repeated bisections at the same spot.
  *
  * @param sorted   open items in their NEW visual order (dragged row already moved)
  * @param prevId   id of the row now above the dragged row, or null if it's first
@@ -45,8 +45,11 @@ export function computeReorderPosition(
     return { kind: 'single', position };
   }
   if (prev) {
-    // Dropped at the bottom: always room for one more gap.
-    return { kind: 'single', position: prev.position + POSITION_GAP };
+    // Dropped at the bottom. Repeated bottom-drops climb by a gap each time;
+    // past the server's position ceiling, compact the list instead.
+    const position = prev.position + POSITION_GAP;
+    if (position > MAX_ITEM_POSITION) return renumber(sorted);
+    return { kind: 'single', position };
   }
   // Empty list around the drop (shouldn't happen for a real move) — renumber.
   return renumber(sorted);

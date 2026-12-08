@@ -1,7 +1,7 @@
 import { Show, createMemo, createSignal } from 'solid-js';
 import type { ChecklistPanel, Item, List, Member } from '@plainspace/shared';
 import { api } from '../../lib/api';
-import { addActivity, removeItem, restoreItem, state } from '../../lib/store';
+import { deleteItemWithUndo } from '../../lib/delete-item';
 import { addToast } from '../../lib/toast';
 import { ConfirmDialog } from '../ui';
 import ListCard from '../lists/ListCard';
@@ -38,33 +38,6 @@ export default function ChecklistCard(props: ChecklistCardProps) {
   // by position internally, so sorting here would be redundant work.
   const items = createMemo(() => props.items.filter((i) => i.listId === props.panel.listId));
 
-  // Same delete-with-undo flow as the hero list (Project.tsx#handleDeleteItem),
-  // reading the shared store (not the prop) so the lookup isn't a tracked read.
-  async function handleDeleteItem(itemId: string) {
-    const slug = props.slug; // capture so the undo closure doesn't read a tracked prop
-    const item = state.items.find((i) => i.id === itemId);
-    if (!item) return false;
-    try {
-      await api.deleteItem(slug, itemId);
-      // Apply the confirmed result directly (same as Project.tsx) instead of
-      // waiting for the SSE echo, which can be seconds away mid-reconnect.
-      removeItem(itemId);
-      addToast(
-        `"${item.text}" deleted`,
-        async () => {
-          const restored = await api.restoreItem(slug, itemId);
-          restoreItem(restored.item);
-          if (restored.activity) addActivity(restored.activity);
-        },
-        'Undo',
-      );
-      return true;
-    } catch {
-      addToast('Could not delete the item. Please try again.');
-      return false;
-    }
-  }
-
   async function handleDeleteList() {
     setConfirming(false);
     try {
@@ -97,7 +70,7 @@ export default function ChecklistCard(props: ChecklistCardProps) {
         deleteTestId="checklist-delete"
         onDeletePanel={() => setConfirming(true)}
         onRenamePanel={handleRename}
-        onDeleteItem={handleDeleteItem}
+        onDeleteItem={(itemId) => deleteItemWithUndo(props.slug, itemId)}
       />
       <Show when={confirming()}>
         <ConfirmDialog

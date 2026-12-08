@@ -11,6 +11,7 @@ import {
   type KnownSpace,
 } from '../../lib/identity';
 import { clearPushSubscription } from '../../lib/push';
+import { disconnectSSE } from '../../lib/sse';
 import { updateMember } from '../../lib/store';
 import { addToast } from '../../lib/toast';
 import MemberChip from './MemberChip';
@@ -171,6 +172,9 @@ export default function MemberList(props: MemberListProps) {
   }
 
   function clearLocalSession() {
+    // Stop the stream before the token goes: the server closes it on leave, and
+    // a reconnect racing this cleanup would 401 into the sign-in page.
+    disconnectSSE();
     clearIdentity(props.slug);
     // Drop the device-wide saved email only once no Spaces remain, so the next
     // person on a shared browser isn't left with the prior user's email
@@ -183,15 +187,18 @@ export default function MemberList(props: MemberListProps) {
   // the leave and delete-Space flows: in both, our member row + token are
   // already gone server-side, so we clear the local mirror to match.
   async function leaveSpaceLocally() {
-    // The server-side subscription row was already cascade-deleted; the
-    // browser-side unsubscribe rules live in clearPushSubscription.
+    // The server already closed our stream; stop it now so a reconnect can't
+    // 401 into the sign-in page while the push cleanup (awaited, so it finishes
+    // before we navigate away) runs.
+    disconnectSSE();
     await clearPushSubscription(props.slug);
     clearLocalSession();
   }
 
   async function handleSignOut() {
     try {
-      // Unsubscribe before revocation while this request can still authenticate.
+      // Awaited: its server-side delete must land while the token still
+      // authenticates, i.e. before the revocation below.
       await clearPushSubscription(props.slug);
       await api.logoutSession(props.slug);
       clearLocalSession();
@@ -494,7 +501,11 @@ export default function MemberList(props: MemberListProps) {
         onToggle={() => setAdvancedOpen((open) => !open)}
         testId="advanced"
       >
-        <DeviceLink slug={props.slug} myId={props.myId} />
+        <DeviceLink
+          slug={props.slug}
+          myId={props.myId}
+          emailVerified={me()?.emailVerified ?? false}
+        />
         <ApiTokens slug={props.slug} emailVerified={me()?.emailVerified ?? false} />
       </DisclosureSection>
 
