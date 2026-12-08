@@ -116,6 +116,7 @@ export function serializeItem(row: ItemRow): Item {
     position: row.position,
     createdBy: row.createdBy,
     createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
     remindAt: row.remindAt?.toISOString() ?? null,
     repeat: row.repeat ?? null,
   };

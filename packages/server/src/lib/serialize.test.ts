@@ -98,6 +98,7 @@ describe('serializeItem', () => {
         'remindAt',
         'repeat',
         'text',
+        'updatedAt',
       ].sort(),
     );
   });
