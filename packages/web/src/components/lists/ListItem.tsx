@@ -11,7 +11,7 @@ import { now } from '../../lib/clock';
 import { addActivity, updateItem } from '../../lib/store';
 import { addToast } from '../../lib/toast';
 import { ensurePushSubscription } from '../../lib/push';
-import { Avatar, Menu } from '../ui';
+import { Avatar, Menu, TrashIcon } from '../ui';
 import MemberPicker from './MemberPicker';
 import ReminderPicker, { describeRepeat } from './ReminderPicker';
 import ReminderIcon, { type ReminderState } from './ReminderIcon';
@@ -541,21 +541,7 @@ export default function ListItem(props: ListItemProps) {
           aria-label={`Delete "${props.item.text}"`}
           data-testid="delete-item-button"
         >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M3 6h18" />
-            <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-            <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-          </svg>
+          <TrashIcon size={14} />
         </button>
         {/* On touch and narrow layouts, the empty reminder/assign actions and
             delete collapse into this ⋯ menu. Wide pointer layouts keep their
@@ -654,23 +640,7 @@ export default function ListItem(props: ListItemProps) {
               onSelect: deleteItem,
               danger: true,
               testId: 'menu-delete',
-              icon: (
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  stroke-width="1.8"
-                  stroke-linecap="round"
-                  stroke-linejoin="round"
-                  aria-hidden="true"
-                >
-                  <path d="M3 6h18" />
-                  <path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                  <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                </svg>
-              ),
+              icon: <TrashIcon size={16} />,
             },
           ]}
         />
