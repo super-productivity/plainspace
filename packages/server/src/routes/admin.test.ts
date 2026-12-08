@@ -258,3 +258,128 @@ describe('DELETE /auth/space — delete Space', () => {
     expect(await apiTokenExists(tokenHash)).toBe(true);
   });
 });
+
+async function removeMember(slug: string, token: string, memberId: string): Promise<Response> {
+  return app.request(`/api/projects/${slug}/auth/members/${memberId}`, {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+async function setRole(slug: string, token: string, memberId: string, role: string) {
+  return app.request(`/api/projects/${slug}/auth/members/${memberId}/role`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ role }),
+  });
+}
+
+async function readMember(id: string) {
+  return db.query.members.findFirst({ where: eq(members.id, id) });
+}
+
+describe('DELETE /auth/members/:memberId — authz', () => {
+  it('lets an admin remove a plain member', async () => {
+    const { project } = await createProject();
+    const admin = await authedMember(project.id, { role: 'admin' });
+    const target = await addMember(project.id);
+
+    expect((await removeMember(project.slug, admin.token, target.id)).status).toBe(204);
+    expect(await readMember(target.id)).toBeUndefined();
+  });
+
+  it('rejects a non-admin caller with 403', async () => {
+    const { project } = await createProject();
+    const plain = await authedMember(project.id);
+    const target = await addMember(project.id);
+
+    expect((await removeMember(project.slug, plain.token, target.id)).status).toBe(403);
+    expect(await readMember(target.id)).toBeDefined();
+  });
+
+  it('404s for a target in another Space and leaves it intact', async () => {
+    const { project } = await createProject();
+    const admin = await authedMember(project.id, { role: 'admin' });
+    const other = await createProject('Other');
+    const foreign = await addMember(other.project.id);
+
+    expect((await removeMember(project.slug, admin.token, foreign.id)).status).toBe(404);
+    expect(await readMember(foreign.id)).toBeDefined();
+  });
+
+  it('refuses to remove the creator, even for an admin', async () => {
+    const { project } = await createProject();
+    const creator = await authedMember(project.id, { isCreator: true, role: 'admin' });
+    const admin = await authedMember(project.id, { role: 'admin' });
+
+    expect((await removeMember(project.slug, admin.token, creator.id)).status).toBe(403);
+    expect(await readMember(creator.id)).toBeDefined();
+  });
+
+  it('refuses self-removal with 400', async () => {
+    const { project } = await createProject();
+    const admin = await authedMember(project.id, { role: 'admin' });
+
+    expect((await removeMember(project.slug, admin.token, admin.id)).status).toBe(400);
+    expect(await readMember(admin.id)).toBeDefined();
+  });
+});
+
+describe('POST /auth/members/:memberId/role — authz', () => {
+  it('lets the creator promote a member', async () => {
+    const { project } = await createProject();
+    const creator = await authedMember(project.id, { isCreator: true, role: 'admin' });
+    const target = await addMember(project.id);
+
+    const res = await setRole(project.slug, creator.token, target.id, 'admin');
+    expect(res.status).toBe(200);
+    expect(await readMember(target.id)).toMatchObject({ role: 'admin' });
+  });
+
+  it('rejects a non-creator admin and a plain member with 403', async () => {
+    const { project } = await createProject();
+    const admin = await authedMember(project.id, { role: 'admin' });
+    const plain = await authedMember(project.id);
+    const target = await addMember(project.id);
+
+    expect((await setRole(project.slug, admin.token, target.id, 'admin')).status).toBe(403);
+    expect((await setRole(project.slug, plain.token, target.id, 'admin')).status).toBe(403);
+    expect(await readMember(target.id)).toMatchObject({ role: 'member' });
+  });
+
+  it('404s for a target in another Space and leaves its role alone', async () => {
+    const { project } = await createProject();
+    const creator = await authedMember(project.id, { isCreator: true, role: 'admin' });
+    const other = await createProject('Other');
+    const foreign = await addMember(other.project.id);
+
+    expect((await setRole(project.slug, creator.token, foreign.id, 'admin')).status).toBe(404);
+    expect(await readMember(foreign.id)).toMatchObject({ role: 'member' });
+  });
+
+  it('rejects an unknown role with 422', async () => {
+    const { project } = await createProject();
+    const creator = await authedMember(project.id, { isCreator: true, role: 'admin' });
+    const target = await addMember(project.id);
+
+    expect((await setRole(project.slug, creator.token, target.id, 'owner')).status).toBe(422);
+  });
+});
+
+describe('authMiddleware — cross-Space token', () => {
+  it("401s a valid session token used on another Space's routes", async () => {
+    const a = await createProject('A');
+    const b = await createProject('B');
+    const memberOfA = await authedMember(a.project.id, { role: 'admin' });
+
+    const res = await app.request(`/api/projects/${b.project.slug}`, {
+      headers: { Authorization: `Bearer ${memberOfA.token}` },
+    });
+    expect(res.status).toBe(401);
+    // Same token is fine on its own Space.
+    const own = await app.request(`/api/projects/${a.project.slug}`, {
+      headers: { Authorization: `Bearer ${memberOfA.token}` },
+    });
+    expect(own.status).toBe(200);
+  });
+});

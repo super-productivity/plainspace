@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
+import { TOS_VERSION, type PanelView } from '@plainspace/shared';
 import { createApp } from '../app.js';
 import { db } from '../db/connection.js';
 import { creationVerifications } from '../db/schema.js';
 import { encryptedEmailFields } from '../lib/email-crypto.js';
+import { addItem, addMember, authedMember, createProject } from '../../test/helpers.js';
 
 const app = createApp();
 type ConnEnv = Parameters<typeof app.request>[2];
@@ -63,5 +65,82 @@ describe('POST /api/projects', () => {
     for (let i = 0; i < 5; i++) expect((await create(email, '000000')).status).toBe(401);
     // Even the right code is refused once the per-email budget is spent.
     expect((await create(email, '123456')).status).toBe(429);
+  });
+});
+
+describe('GET /api/projects/:slug — full load', () => {
+  it('assembles members, live items, every panel type with its content, and defaults', async () => {
+    const { project, listId } = await createProject('Trip');
+    const { member, token } = await authedMember(project.id, { displayName: 'Ann' });
+    await addMember(project.id, { displayName: 'Bob' });
+    const live = await addItem(listId, project.id, { text: 'Book train' });
+    await addItem(listId, project.id, { text: 'Gone', deletedAt: new Date() });
+
+    const call = (method: string, path: string, body?: unknown) =>
+      app.request(`/api/projects/${project.slug}${path}`, {
+        method,
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const created = async (body: unknown) => {
+      const res = await call('POST', '/panels', body);
+      expect(res.status).toBe(201);
+      return ((await res.json()) as { panel: PanelView }).panel;
+    };
+    const poll = (await created({ type: 'poll', question: 'Where?', options: ['A', 'B'] })) as {
+      id: string;
+      options: { id: string }[];
+    };
+    const slot = (await created({ type: 'timeslot', title: 'When?', slots: ['Mon', 'Tue'] })) as {
+      id: string;
+      slots: { id: string }[];
+    };
+    await created({ type: 'checklist', title: 'Pack' });
+    expect(
+      (await call('POST', `/panels/${poll.id}/vote`, { optionId: poll.options[1].id })).status,
+    ).toBe(204);
+    expect(
+      (
+        await call('POST', `/panels/${slot.id}/respond`, {
+          slotId: slot.slots[0].id,
+          available: true,
+        })
+      ).status,
+    ).toBe(204);
+
+    const res = await call('GET', '');
+    expect(res.status).toBe(200);
+    const body = await res.json();
+
+    expect(body.project).toMatchObject({ id: project.id, name: 'Trip' });
+    expect(body.list.id).toBe(listId);
+    expect(body.items.map((i: { id: string }) => i.id)).toEqual([live.id]);
+    expect(body.members.map((m: { displayName: string }) => m.displayName).sort()).toEqual([
+      'Ann',
+      'Bob',
+    ]);
+    // Lazily-created scratchpad is present; attachments stay disabled.
+    expect(body.scratchpad).toMatchObject({ projectId: project.id, content: '' });
+    expect(body.attachments).toEqual([]);
+    // Panels arrive in creation order with their per-type content.
+    expect(body.panels.map((p: PanelView) => p.type)).toEqual(['poll', 'timeslot', 'checklist']);
+    expect(body.panels[0].votes).toEqual([
+      expect.objectContaining({ memberId: member.id, optionId: poll.options[1].id }),
+    ]);
+    expect(body.panels[1].responses).toEqual([
+      expect.objectContaining({ memberId: member.id, slotId: slot.slots[0].id }),
+    ]);
+    expect(body.panels[2]).toMatchObject({ title: 'Pack', listId: expect.any(String) });
+    expect(body.terms).toMatchObject({ currentVersion: TOS_VERSION, acceptanceRequired: false });
+  });
+
+  it('returns an empty panels array for a Space without panels', async () => {
+    const { project } = await createProject();
+    const { token } = await authedMember(project.id);
+    const res = await app.request(`/api/projects/${project.slug}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(res.status).toBe(200);
+    expect((await res.json()).panels).toEqual([]);
   });
 });
