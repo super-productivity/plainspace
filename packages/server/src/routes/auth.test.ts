@@ -19,10 +19,14 @@ import {
   MEMBER_SESSION_MAX_AGE_MS,
   MEMBER_SESSION_TTL_MS,
 } from '../lib/member-tokens.js';
-import { encryptedEmailFields } from '../lib/email-crypto.js';
+import { encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
+import { sendVerificationCode } from '../services/email.js';
 import { createProject } from '../../test/helpers.js';
 
 const app = createApp();
+
+// Codes are stored hashed, so read the plaintext from the stubbed send.
+const emailedCode = (): string => vi.mocked(sendVerificationCode).mock.lastCall![1];
 
 // getClientIp() reads node-server connection info that app.request() doesn't
 // populate; supply a stub so the rate-limit IP lookup resolves.
@@ -84,18 +88,21 @@ describe('POST /api/projects/:slug/auth/verify-login-code — additive sessions'
       connEnv,
     );
     expect(reqRes.status).toBe(200);
+    const code = emailedCode();
+    // Stored only as its keyed hash, never in plaintext.
     const [pending] = await db
       .select()
       .from(loginVerifications)
       .where(eq(loginVerifications.projectId, project.id));
-    expect(pending.code).toMatch(/^\d{6}$/);
+    expect(pending.codeHash).toBe(hashCode(code));
+    expect(pending.codeHash).not.toContain(code);
 
     const verifyRes = await app.request(
       `/api/projects/${project.slug}/auth/verify-login-code`,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, code: pending.code }),
+        body: JSON.stringify({ email, code }),
       },
       connEnv,
     );
@@ -155,12 +162,7 @@ describe('login-code rate limits', () => {
 
     // The victim still gets a code and can redeem it.
     expect((await post(home.slug, 'request-login-code', { email })).status).toBe(200);
-    const [pending] = await db
-      .select()
-      .from(loginVerifications)
-      .where(eq(loginVerifications.projectId, home.id));
-    expect(pending?.code).toMatch(/^\d{6}$/);
-    const res = await post(home.slug, 'verify-login-code', { email, code: pending.code });
+    const res = await post(home.slug, 'verify-login-code', { email, code: emailedCode() });
     expect(res.status).toBe(200);
   });
 });

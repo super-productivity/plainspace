@@ -114,7 +114,7 @@ export const emailVerifications = pgTable(
     emailCiphertext: bytea('email_ciphertext').notNull(),
     emailIv: bytea('email_iv').notNull(),
     emailLookup: bytea('email_lookup').notNull(),
-    code: varchar('code', { length: 6 }).notNull(),
+    codeHash: varchar('code', { length: 64 }).notNull(), // hashCode(); never plaintext
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     usedAt: timestamp('used_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -133,7 +133,7 @@ export const creationVerifications = pgTable(
     emailCiphertext: bytea('email_ciphertext').notNull(),
     emailIv: bytea('email_iv').notNull(),
     emailLookup: bytea('email_lookup').notNull(),
-    code: varchar('code', { length: 6 }).notNull(),
+    codeHash: varchar('code', { length: 64 }).notNull(), // hashCode(); never plaintext
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     usedAt: timestamp('used_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
@@ -156,7 +156,7 @@ export const loginVerifications = pgTable(
     emailCiphertext: bytea('email_ciphertext').notNull(),
     emailIv: bytea('email_iv').notNull(),
     emailLookup: bytea('email_lookup').notNull(),
-    code: varchar('code', { length: 6 }).notNull(),
+    codeHash: varchar('code', { length: 64 }).notNull(), // hashCode(); never plaintext
     expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
     usedAt: timestamp('used_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),

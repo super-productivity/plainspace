@@ -3,7 +3,7 @@ import { eq, ne, and, isNull, isNotNull, gt, lt, or } from 'drizzle-orm';
 import { db } from '../db/connection.js';
 import { members, loginVerifications, projects } from '../db/schema.js';
 import { TOS_VERSION } from '@plainspace/shared';
-import { emailIndex, encryptedEmailFields } from '../lib/email-crypto.js';
+import { emailIndex, encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
 import { authMiddleware, type AuthContext } from '../middleware/auth.js';
 import { issueMemberToken, revokeMemberToken } from '../lib/member-tokens.js';
 import type { ProjectContext } from '../middleware/project.js';
@@ -106,7 +106,7 @@ authRoutes.post('/request-login-code', async (c) => {
     await db.insert(loginVerifications).values({
       projectId: project.id,
       ...encryptedEmailFields(email),
-      code: issuedCode,
+      codeHash: hashCode(issuedCode),
       expiresAt,
     });
 
@@ -193,7 +193,7 @@ authRoutes.post('/verify-login-code', async (c) => {
       where: and(
         eq(loginVerifications.projectId, project.id),
         eq(loginVerifications.emailLookup, lookup),
-        eq(loginVerifications.code, code),
+        eq(loginVerifications.codeHash, hashCode(code)),
         isNull(loginVerifications.usedAt),
         gt(loginVerifications.expiresAt, new Date()),
       ),

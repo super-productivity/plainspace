@@ -15,7 +15,7 @@ import {
   rateLimitEmailKey,
   releaseRateLimit,
 } from '../lib/rate-limit.js';
-import { emailIndex, encryptedEmailFields } from '../lib/email-crypto.js';
+import { emailIndex, encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
 import { serializeApiToken } from '../lib/serialize.js';
 import { issueMemberToken } from '../lib/member-tokens.js';
 import { findActiveToken, mintApiToken, revokeActiveTokens } from '../lib/api-token.js';
@@ -97,9 +97,12 @@ publicAuthRoutes.post('/find-spaces', async (c) => {
             eq(loginVerifications.emailLookup, lookup),
           ),
         );
-      await db
-        .insert(loginVerifications)
-        .values({ projectId: space.id, ...encryptedEmailFields(email), code, expiresAt });
+      await db.insert(loginVerifications).values({
+        projectId: space.id,
+        ...encryptedEmailFields(email),
+        codeHash: hashCode(code),
+        expiresAt,
+      });
       withCodes.push({ slug: space.slug, name: space.name, code });
     }
     await sendSpacesList(email, withCodes);
@@ -166,7 +169,7 @@ publicAuthRoutes.post('/request-creation-code', async (c) => {
   await db.delete(creationVerifications).where(eq(creationVerifications.emailLookup, lookup));
   await db
     .insert(creationVerifications)
-    .values({ ...encryptedEmailFields(email), code, expiresAt });
+    .values({ ...encryptedEmailFields(email), codeHash: hashCode(code), expiresAt });
 
   try {
     await sendVerificationCode(email, code, 'your new Space');
@@ -235,7 +238,7 @@ publicAuthRoutes.post('/connect', async (c) => {
   const verification = await db.query.creationVerifications.findFirst({
     where: and(
       eq(creationVerifications.emailLookup, lookup),
-      eq(creationVerifications.code, code),
+      eq(creationVerifications.codeHash, hashCode(code)),
       isNull(creationVerifications.usedAt),
       gt(creationVerifications.expiresAt, new Date()),
     ),

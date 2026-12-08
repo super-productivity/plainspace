@@ -211,6 +211,13 @@
       "when": 1787529600000,
       "tag": "0029_query_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1787616000000,
+      "tag": "0030_hash_email_codes",
+      "breakpoints": true
     }
   ]
 }

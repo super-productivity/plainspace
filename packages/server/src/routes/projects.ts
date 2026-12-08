@@ -19,7 +19,7 @@ import {
 import { CreateProjectSchema, SLUG_LENGTH, MEMBER_COLORS, TOS_VERSION } from '@plainspace/shared';
 import { authMiddleware, type AuthContext } from '../middleware/auth.js';
 import { issueMemberToken } from '../lib/member-tokens.js';
-import { emailIndex, encryptedEmailFields, normalizeEmail } from '../lib/email-crypto.js';
+import { emailIndex, encryptedEmailFields, hashCode, normalizeEmail } from '../lib/email-crypto.js';
 import { resolveProofEmail } from '../lib/proof-token.js';
 import { allowCreationCodeAttempt } from '../lib/email-codes.js';
 import { projectMiddleware, type ProjectContext } from '../middleware/project.js';
@@ -103,7 +103,7 @@ projectRoutes.post('/', async (c) => {
       const verification = await tx.query.creationVerifications.findFirst({
         where: and(
           eq(creationVerifications.emailLookup, emailIndex(memberEmail)),
-          eq(creationVerifications.code, code),
+          eq(creationVerifications.codeHash, hashCode(code)),
           isNull(creationVerifications.usedAt),
           gt(creationVerifications.expiresAt, new Date()),
         ),
