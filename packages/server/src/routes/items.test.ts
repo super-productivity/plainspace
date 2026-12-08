@@ -413,17 +413,17 @@ describe('PATCH item — anchor stamping', () => {
     expect((await reloadRepeat(item.id))?.anchor).toBe(anchor);
   });
 
-  it('leaves the anchor untouched even while remindAt holds a retry-ish timestamp', async () => {
+  it('leaves the anchor untouched while remindAt points at a later occurrence', async () => {
     const { project, listId } = await createProject();
     const { token } = await authedMember(project.id);
     const anchor = '2026-06-01T07:00:00.000Z';
-    // Simulate a pending retry: remind_at is a jittered, non-occurrence instant.
+    // remind_at has advanced past the anchor (the series was checked off once).
     const item = await addItem(listId, project.id, {
-      remindAt: new Date('2026-06-02T07:01:37.000Z'),
+      remindAt: new Date('2026-06-02T07:00:00.000Z'),
       repeat: { ...dailyRuleBody, anchor } as RepeatRule,
     });
 
-    // A position PATCH must NOT re-stamp the anchor to the retry timestamp.
+    // A position PATCH must NOT re-stamp the anchor to the advanced remind_at.
     const res = await patchItem(project.slug, item.id, token, { position: 5000 });
     expect(res.status).toBe(200);
     expect((await reloadRepeat(item.id))?.anchor).toBe(anchor);
@@ -433,13 +433,13 @@ describe('PATCH item — anchor stamping', () => {
     const { project, listId } = await createProject();
     const { token } = await authedMember(project.id);
     const anchor = '2026-06-01T07:00:00.000Z';
-    // Pending retry: remind_at holds a jittered, non-occurrence instant.
+    // remind_at has advanced past the anchor (the series was checked off once).
     const item = await addItem(listId, project.id, {
-      remindAt: new Date('2026-06-02T07:01:37.000Z'),
+      remindAt: new Date('2026-06-02T07:00:00.000Z'),
       repeat: { ...dailyRuleBody, anchor } as RepeatRule,
     });
 
-    // Editing only the rule must not adopt the retry timestamp as DTSTART.
+    // Editing only the rule must not adopt the advanced remind_at as DTSTART.
     const res = await patchItem(project.slug, item.id, token, {
       repeat: { ...dailyRuleBody, interval: 2 },
     });
