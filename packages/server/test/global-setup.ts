@@ -1,6 +1,5 @@
 import postgres from 'postgres';
-import { drizzle } from 'drizzle-orm/postgres-js';
-import { migrate } from 'drizzle-orm/postgres-js/migrator';
+import { migrateWithLock } from '../src/db/migrator.js';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -27,8 +26,8 @@ export async function setup(): Promise<void> {
     await admin.end();
   }
 
-  const sql = postgres(process.env.DATABASE_URL!, { max: 1 });
-  const db = drizzle(sql);
-  await migrate(db, { migrationsFolder: path.resolve(__dirname, '../drizzle') });
+  // onnotice: drizzle's `CREATE SCHEMA IF NOT EXISTS` NOTICEs are just noise.
+  const sql = postgres(process.env.DATABASE_URL!, { max: 1, onnotice: () => {} });
+  await migrateWithLock(sql, path.resolve(__dirname, '../drizzle'));
   await sql.end();
 }

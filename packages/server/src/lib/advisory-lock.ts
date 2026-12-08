@@ -3,6 +3,7 @@ import { pgClient } from '../db/connection.js';
 // Postgres advisory-lock keys, one per background job. Distinct keys so the
 // sweepers never block each other — a lock only excludes another copy of the
 // same job (e.g. a second app process during a deploy-overlap window).
+// Key 3 is taken by db/migrator.ts (MIGRATION_LOCK).
 export const ADVISORY_LOCK = {
   reminderSweep: 1,
   retentionSweep: 2,
