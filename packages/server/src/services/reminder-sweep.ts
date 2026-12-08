@@ -9,6 +9,7 @@ import { decryptStoredEmail } from '../lib/email-crypto.js';
 import { sendReminderEmail } from './email.js';
 import { itemUrl } from '@plainspace/shared';
 import { ADVISORY_LOCK, withAdvisoryLock } from '../lib/advisory-lock.js';
+import { checkRateLimit, rateLimitEmailKey, releaseRateLimit } from '../lib/rate-limit.js';
 
 const SWEEP_INTERVAL_MS = 60 * 1000;
 // Assignment notifications batch on a trailing window: flush a member's queue
@@ -17,6 +18,11 @@ const SWEEP_INTERVAL_MS = 60 * 1000;
 // steady drip of assignments can't starve the notification forever).
 const ASSIGN_QUIET_MS = 5 * 60 * 1000;
 const ASSIGN_MAX_WAIT_MS = 30 * 60 * 1000;
+// Per-recipient daily cap on reminder emails. Any member of an open Space can
+// (re-)arm reminders, so without it they could have arbitrary text mailed from
+// our domain to every member on email fallback. Keyed on the inbox, across
+// Spaces; a capped send is dropped, not retried.
+export const REMINDER_EMAILS_PER_DAY = 20;
 
 let running = false;
 let vapidConfigured = false;
@@ -424,6 +430,10 @@ async function sendEmailFallback(
   const email = decryptStoredEmail(member);
   // Display-name-only members have no email; others may have opted out.
   if (!email || !member.emailNotifications) return { delivered: false, transientFailure: false };
+  const capKey = `reminder-email:${rateLimitEmailKey(email)}`;
+  if (!checkRateLimit(capKey, REMINDER_EMAILS_PER_DAY, 24 * 60 * 60 * 1000)) {
+    return { delivered: false, transientFailure: false };
+  }
   const origin = process.env.APP_URL ?? 'https://plainspace.org';
   try {
     await sendReminderEmail({
@@ -434,6 +444,7 @@ async function sendEmailFallback(
     });
     return { delivered: true, transientFailure: false };
   } catch (err) {
+    releaseRateLimit(capKey); // the retry will charge it again
     console.error('Reminder email failed', { memberId: member.id, err });
     return { delivered: false, transientFailure: true };
   }

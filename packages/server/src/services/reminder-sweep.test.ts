@@ -35,7 +35,7 @@ import type { RepeatRule } from '@plainspace/shared';
 import { db } from '../db/connection.js';
 import { items, members, pushSubscriptions } from '../db/schema.js';
 import { sendReminderEmail } from './email.js';
-import { configureWebPush, runReminderSweep } from './reminder-sweep.js';
+import { configureWebPush, REMINDER_EMAILS_PER_DAY, runReminderSweep } from './reminder-sweep.js';
 import { addItem, addMember, createProject } from '../../test/helpers.js';
 
 const sendNotification = vi.mocked(webpush.sendNotification);
@@ -300,6 +300,25 @@ describe('runReminderSweep', () => {
     });
     expect(arg.itemUrl).toContain(project.slug);
     expect(arg.itemUrl).toContain(item.id);
+  });
+
+  it('caps reminder emails per recipient per day, across Spaces and +tags', async () => {
+    const { project, listId } = await createProject();
+    const other = await createProject();
+    const a = await addMember(project.id, { email: 'capped@example.com' });
+    const b = await addMember(other.project.id, { email: 'capped+x@example.com' });
+    for (let i = 0; i <= REMINDER_EMAILS_PER_DAY; i++) {
+      const [listIdFor, projectId, assignedTo] =
+        i % 2 ? [other.listId, other.project.id, b.id] : [listId, project.id, a.id];
+      await addItem(listIdFor, projectId, { remindAt: new Date(Date.now() - 60_000), assignedTo });
+    }
+
+    await runReminderSweep();
+
+    // One over the cap: that send is dropped, not retried next tick.
+    expect(sendEmail).toHaveBeenCalledTimes(REMINDER_EMAILS_PER_DAY);
+    await runReminderSweep();
+    expect(sendEmail).toHaveBeenCalledTimes(REMINDER_EMAILS_PER_DAY);
   });
 
   it('falls back to email when all push deliveries for a member fail', async () => {
