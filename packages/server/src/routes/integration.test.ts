@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import {
   API_TOKEN_PREFIX,
@@ -249,6 +249,29 @@ describe('POST /api/integration/tasks/:taskId/claim', () => {
     const [row] = await db.select().from(items).where(eq(items.id, item.id));
     expect(row.assignedTo).toBe(memberId);
   });
+
+  it('losing to a concurrent check-off: 404, not 409', async () => {
+    const { projectId, listId, token } = await setupSpace();
+    const item = await addItem(listId, projectId, { text: 'race' });
+
+    // Check the task off in a transaction that holds the row until the claim,
+    // which already read it as open, is waiting on it.
+    let claim!: Promise<Response>;
+    await db.transaction(async (tx) => {
+      await tx.update(items).set({ checked: true }).where(eq(items.id, item.id));
+      claim = authPost(`/api/integration/tasks/${item.id}/claim`, token);
+      await vi.waitFor(async () => {
+        const [row] = await pgClient`
+          select count(*)::int as waiting from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+        `;
+        expect(row.waiting).toBe(1);
+      });
+    });
+    expect((await claim).status).toBe(404);
+    const [row] = await db.select().from(items).where(eq(items.id, item.id));
+    expect(row.assignedTo).toBeNull();
+  });
 });
 
 describe('POST /api/integration/tasks', () => {
@@ -489,6 +512,83 @@ describe('POST /api/integration/tasks', () => {
   });
 });
 
+describe('POST /api/integration/tasks — Idempotency-Key', () => {
+  const postWithKey = (
+    token: string,
+    key: string,
+    body: unknown,
+    path = '/api/integration/tasks',
+  ) =>
+    app.request(path, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify(body),
+    });
+  const countItems = async (projectId: string) =>
+    (await db.select().from(items).where(eq(items.projectId, projectId))).length;
+
+  it('a retry with the same key replays the first 201 without creating a duplicate', async () => {
+    const { projectId, token } = await setupSpace();
+    const body = { spaceId: projectId, title: 'Once' };
+    const first = await postWithKey(token, 'k1', body);
+    const retry = await postWithKey(token, 'k1', body);
+    expect([first.status, retry.status]).toEqual([201, 201]);
+    expect(retry.headers.get('content-type')).toMatch(/application\/json/);
+    const [a, b] = [await first.json(), await retry.json()];
+    expect(b).toEqual(a);
+    expect(await countItems(projectId)).toBe(1);
+
+    expect((await postWithKey(token, 'k2', body)).status).toBe(201);
+    expect(await countItems(projectId)).toBe(2);
+  });
+
+  it('concurrent retries with the same key create one task', async () => {
+    const { projectId, token } = await setupSpace();
+    const body = { spaceId: projectId, title: 'Once' };
+    const responses = await Promise.all([1, 2, 3].map(() => postWithKey(token, 'k', body)));
+    const ids = await Promise.all(responses.map(async (r) => (await r.json()).task.id));
+    expect(new Set(ids).size).toBe(1);
+    expect(await countItems(projectId)).toBe(1);
+  });
+
+  it('keys are scoped per API token', async () => {
+    const { projectId, token } = await setupSpace();
+    const otherEmail = uniqueEmail();
+    await addScopedMember(projectId, otherEmail);
+    const otherToken = await mintPat(otherEmail);
+    const body = { spaceId: projectId, title: 'Twice' };
+    expect((await postWithKey(token, 'same', body)).status).toBe(201);
+    expect((await postWithKey(otherToken, 'same', body)).status).toBe(201);
+    expect(await countItems(projectId)).toBe(2);
+  });
+
+  it('a failed attempt is not replayed: the retry with the same key runs', async () => {
+    const { projectId, token } = await setupSpace();
+    expect((await postWithKey(token, 'k', { spaceId: projectId, title: '' })).status).toBe(422);
+    expect((await postWithKey(token, 'k', { spaceId: projectId, title: 'Ok' })).status).toBe(201);
+    expect(await countItems(projectId)).toBe(1);
+  });
+
+  it('also covers team-task creation', async () => {
+    const { projectId, token } = await setupSpace();
+    const path = `/api/integration/spaces/${projectId}/team-tasks`;
+    expect((await postWithKey(token, 'k', { title: 'Team' }, path)).status).toBe(201);
+    expect((await postWithKey(token, 'k', { title: 'Team' }, path)).status).toBe(201);
+    expect(await countItems(projectId)).toBe(1);
+  });
+
+  it('an over-long key: 400, nothing created', async () => {
+    const { projectId, token } = await setupSpace();
+    const res = await postWithKey(token, 'x'.repeat(256), { spaceId: projectId, title: 'No' });
+    expect(res.status).toBe(400);
+    expect(await countItems(projectId)).toBe(0);
+  });
+});
+
 describe('GET /api/integration/claimable-tasks', () => {
   it('returns only unassigned, not-done, not-deleted in my projects', async () => {
     const { projectId, listId, memberId, token } = await setupSpace();
@@ -701,6 +801,82 @@ describe('GET /api/integration/tasks?updatedSince (polling)', () => {
     const { token } = await setupSpace();
     const res = await authGet('/api/integration/tasks?updatedSince=not-a-date', token);
     expect(res.status).toBe(422);
+  });
+
+  const since = (token: string, cursor: string) =>
+    authGet(`/api/integration/tasks?updatedSince=${encodeURIComponent(cursor)}`, token).then((r) =>
+      r.json(),
+    );
+
+  it('polling with the returned updatedAt does not re-send that row (µs vs ms)', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    await addItem(listId, projectId, { assignedTo: memberId });
+    const [{ updatedAt }] = (await (await authGet('/api/integration/tasks', token)).json()).tasks;
+    expect(await since(token, updatedAt)).toEqual({
+      tasks: [],
+      removedTaskIds: [],
+      cursor: updatedAt,
+    });
+  });
+
+  it('stamps updatedAt at write time, not at transaction start', async () => {
+    const { projectId, listId } = await setupSpace();
+    const item = await addItem(listId, projectId);
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_sleep(0.05)`);
+      await tx.update(items).set({ text: 'late' }).where(eq(items.id, item.id));
+      const [{ start }] = await tx.execute<{ start: string }>(sql`select now() as start`);
+      const [row] = await tx.select().from(items).where(eq(items.id, item.id));
+      expect(row.updatedAt.getTime() - new Date(start).getTime()).toBeGreaterThanOrEqual(50);
+    });
+  });
+
+  it('a removal alone advances the cursor', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    const item = await addItem(listId, projectId, { assignedTo: memberId });
+    const cursor = new Date().toISOString();
+    await new Promise((r) => setTimeout(r, 5));
+    await patchTask(item.id, token, { assigneeId: null });
+    const body = await since(token, cursor);
+    expect(body).toMatchObject({ tasks: [], removedTaskIds: [item.id] });
+    expect(Date.parse(body.cursor)).toBeGreaterThan(Date.parse(cursor));
+  });
+
+  it('lists tasks deleted, released or handed on since the cursor in removedTaskIds', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    const other = await addScopedMember(projectId, uniqueEmail());
+    const [kept, deleted, released, handed, untouched] = await Promise.all(
+      [1, 2, 3, 4, 5].map(() => addItem(listId, projectId, { assignedTo: memberId })),
+    );
+    const cursor = new Date().toISOString();
+    await new Promise((r) => setTimeout(r, 5));
+    await patchDone(kept.id, token, true);
+    const del = await app.request(`/api/integration/tasks/${deleted.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(del.status).toBe(204);
+    await patchTask(released.id, token, { assigneeId: null });
+    await patchTask(handed.id, token, { assigneeId: other.id });
+
+    const body = await since(token, cursor);
+    expect(body.tasks.map((t: { id: string }) => t.id)).toEqual([kept.id]);
+    expect([...body.removedTaskIds].sort()).toEqual([deleted.id, released.id, handed.id].sort());
+    expect(body.removedTaskIds).not.toContain(untouched.id);
+
+    // The cursor covers removals too: polling with it returns nothing new.
+    const rows = await db.select().from(items).where(eq(items.projectId, projectId));
+    const newest = Math.max(...rows.map((r) => r.updatedAt.getTime()));
+    expect(body.cursor).toBe(new Date(newest).toISOString());
+    expect(await since(token, body.cursor)).toEqual({
+      tasks: [],
+      removedTaskIds: [],
+      cursor: body.cursor,
+    });
+
+    // A full sync has no tombstones.
+    const full = await (await authGet('/api/integration/tasks', token)).json();
+    expect(full).not.toHaveProperty('removedTaskIds');
   });
 });
 

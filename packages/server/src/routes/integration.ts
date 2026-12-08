@@ -13,7 +13,6 @@ import {
   isNull,
   isNotNull,
   inArray,
-  gt,
   asc,
   desc,
   count,
@@ -50,6 +49,7 @@ import {
   type SPTask,
 } from '@plainspace/shared';
 import { readJson } from '../lib/json.js';
+import { idempotent } from '../lib/idempotency.js';
 import { hasItemCapacity, ITEM_CAPACITY_ERROR } from '../services/item-capacity.js';
 
 export const integrationRoutes = new Hono<{ Variables: ApiTokenContext }>();
@@ -244,7 +244,11 @@ integrationRoutes.get('/me', async (c) => {
 
 // GET /api/integration/tasks - List all assigned tasks across projects.
 // Optional ?updatedSince=<ISO> returns only tasks changed since that instant
-// (high-water-mark polling); items.updated_at is bumped by a DB trigger.
+// (high-water-mark polling); items.updated_at is bumped by a DB trigger. With
+// it, the response adds `removedTaskIds` (tasks in the caller's Spaces changed
+// since then that are no longer theirs: deleted, released or handed on; it can
+// name tasks the caller never held, so clients ignore ids they don't know) and
+// `cursor`, the newest change in either list, to send as the next updatedSince.
 integrationRoutes.get('/tasks', async (c) => {
   const emailLookup = c.get('apiTokenEmailLookup');
 
@@ -260,20 +264,43 @@ integrationRoutes.get('/tasks', async (c) => {
 
   const scope = await loadIntegrationScope(emailLookup);
   if (scope.memberRows.length === 0) {
-    return c.json({ tasks: [] });
+    return c.json(
+      updatedSince
+        ? { tasks: [], removedTaskIds: [], cursor: updatedSince.toISOString() }
+        : { tasks: [] },
+    );
   }
 
-  const assignedItemRows = await db.query.items.findMany({
-    where: and(
-      inArray(items.projectId, scope.projectIds),
-      inArray(items.assignedTo, scope.memberIds),
-      isNull(items.deletedAt),
-      updatedSince ? gt(items.updatedAt, updatedSince) : undefined,
-    ),
+  // A delta reads every change in the caller's Spaces in one snapshot and
+  // splits it below, so a task released mid-poll lands in exactly one list. It
+  // compares at the API's millisecond precision: updated_at holds microseconds,
+  // so the newest row would otherwise be re-sent on every poll.
+  const rows = await db.query.items.findMany({
+    where: updatedSince
+      ? and(
+          inArray(items.projectId, scope.projectIds),
+          sql`date_trunc('milliseconds', ${items.updatedAt}) > ${updatedSince.toISOString()}::timestamptz`,
+        )
+      : and(
+          inArray(items.projectId, scope.projectIds),
+          inArray(items.assignedTo, scope.memberIds),
+          isNull(items.deletedAt),
+        ),
   });
-  const assignedItems = assignedItemRows.filter((item) => isAssignedToScopedMember(item, scope));
+  const isMine = (item: ItemRow) => !item.deletedAt && isAssignedToScopedMember(item, scope);
+  const tasks = await toSPTasks(rows.filter(isMine));
+  if (!updatedSince) return c.json({ tasks });
 
-  return c.json({ tasks: await toSPTasks(assignedItems) });
+  // JS Dates hold milliseconds, matching the truncated comparison above.
+  const cursor = rows.reduce(
+    (max, r) => Math.max(max, r.updatedAt.getTime()),
+    updatedSince.getTime(),
+  );
+  return c.json({
+    tasks,
+    removedTaskIds: rows.filter((item) => !isMine(item)).map((item) => item.id),
+    cursor: new Date(cursor).toISOString(),
+  });
 });
 
 // POST /api/integration/tasks - Create a task in a bound Space. Symmetric with
@@ -282,8 +309,9 @@ integrationRoutes.get('/tasks', async (c) => {
 // collaborators see it. `spaceId` (id OR slug) is intersected with the caller's
 // membership — a foreign or unknown Space is 404 (never a leak). The task is
 // authored as the caller's own member for that Space (createdBy), mirroring the
-// in-app POST /items but PAT-authed instead of member-token-authed.
-integrationRoutes.post('/tasks', (c) => createTask(c));
+// in-app POST /items but PAT-authed instead of member-token-authed. An optional
+// `Idempotency-Key` header makes a retry replay the first 201 (lib/idempotency).
+integrationRoutes.post('/tasks', (c) => idempotent(c, c.get('apiTokenId'), () => createTask(c)));
 
 async function createTask(c: Context<{ Variables: ApiTokenContext }>, teamSpaceId?: string) {
   const emailLookup = c.get('apiTokenEmailLookup');
@@ -689,7 +717,9 @@ integrationRoutes.get('/spaces/:spaceId/team-tasks', async (c) => {
   });
 });
 
-integrationRoutes.post('/spaces/:spaceId/team-tasks', (c) => createTask(c, c.req.param('spaceId')));
+integrationRoutes.post('/spaces/:spaceId/team-tasks', (c) =>
+  idempotent(c, c.get('apiTokenId'), () => createTask(c, c.req.param('spaceId'))),
+);
 
 integrationRoutes.patch('/spaces/:spaceId/team-tasks/:taskId', async (c) => {
   const taskId = c.req.param('taskId');
@@ -939,12 +969,17 @@ integrationRoutes.post('/tasks/:taskId/claim', async (c) => {
     return { claimed, activityEntry };
   });
   if (!result) {
-    // Didn't claim: the task is now assigned. Re-read to distinguish a
-    // concurrent claim by *this* member (idempotent 200) from one held by
-    // another member (409).
-    const current = await db.query.items.findFirst({ where: eq(items.id, taskId) });
-    if (current && current.assignedTo === member.id) {
+    // Didn't claim. Re-read to distinguish a concurrent claim by *this* member
+    // (idempotent 200) from one held by another member (409); a concurrent
+    // check-off or delete makes the task gone (404), as before the race.
+    const current = await db.query.items.findFirst({
+      where: and(eq(items.id, taskId), isNull(items.deletedAt)),
+    });
+    if (current?.assignedTo === member.id) {
       return c.json({ task: serializeSPTask(current, list, proj, appOrigin()) });
+    }
+    if (!current?.assignedTo || current.checked) {
+      return c.json({ error: 'Task not found' }, 404);
     }
     return c.json({ error: 'Task already claimed' }, 409);
   }
