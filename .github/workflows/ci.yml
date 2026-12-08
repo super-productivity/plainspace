@@ -5,12 +5,17 @@ on:
     branches: [main]
   pull_request:
 
+# Least privilege by default; only `publish` widens it. Actions are pinned by
+# commit SHA (tags are mutable); Dependabot bumps them with the version comment.
+permissions:
+  contents: read
+
 jobs:
   check:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: npm
@@ -44,8 +49,8 @@ jobs:
     env:
       DATABASE_URL: postgres://spaces:spaces@localhost:5434/spaces_test
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: npm
@@ -85,8 +90,8 @@ jobs:
       # lib/email-crypto.ts, services/reminder-sweep.ts.
       NODE_ENV: development
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
           cache: npm
@@ -94,7 +99,7 @@ jobs:
       - name: Run drizzle migrations
         run: npm run db:migrate
       - name: Cache Playwright browsers
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
@@ -104,7 +109,7 @@ jobs:
         run: npm run test:e2e
       - name: Upload Playwright report on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: playwright-report
           path: packages/e2e/playwright-report
@@ -132,9 +137,12 @@ jobs:
           --health-timeout 2s
           --health-retries 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # The source label links the GHCR package to this repo (inherits its
+      # visibility; GITHUB_TOKEN can push without a PAT). Baked in here because
+      # `publish` pushes this exact image rather than rebuilding it.
       - name: Build production image
-        run: docker build -t plainspace-app:ci .
+        run: docker build -t plainspace-app:ci --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" .
       # Throwaway per-run values (CI-local Postgres, container destroyed at
       # job end). Passed via env, not ${{ }}-inlined into run scripts, so the
       # pattern stays safe to copy for real secrets.
@@ -162,10 +170,22 @@ jobs:
       - name: Container logs on failure
         if: failure()
         run: docker logs app || true
+      - name: Save the tested image for publish
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save plainspace-app:ci | gzip > image.tar.gz
+      - name: Upload the tested image
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: plainspace-image
+          path: image.tar.gz
+          retention-days: 1
 
-  # Build the production image once and push it to GHCR — deploy hosts pull
-  # the prebuilt image instead of building (docs/self-hosting.md §4). Only
-  # publishes after every other job is green, and only on main — PRs never push.
+  # Push the exact image docker-smoke booted to GHCR — deploy hosts pull the
+  # prebuilt image instead of building (docs/self-hosting.md §4). Only after
+  # every other job is green, and only on main — PRs never push. This job runs
+  # no repo code (no checkout/build), so `packages: write` is exposed to nothing
+  # but the pinned login action and the docker CLI.
   publish:
     needs: [check, unit-test, e2e, docker-smoke]
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
@@ -174,21 +194,21 @@ jobs:
       contents: read
       packages: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: docker/login-action@v3
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: plainspace-image
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: docker/build-push-action@v6
-        with:
-          context: .
-          push: true
-          # Owner-relative so the same workflow publishes to whichever
-          # user/org hosts the repo.
-          tags: |
-            ghcr.io/${{ github.repository_owner }}/plainspace-app:latest
-            ghcr.io/${{ github.repository_owner }}/plainspace-app:${{ github.sha }}
-          # Links the GHCR package to this repo so it inherits repo visibility
-          # and GITHUB_TOKEN can push without a separate PAT.
-          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+      # Owner-relative (lowercased: GHCR rejects uppercase) so the same
+      # workflow publishes to whichever user/org hosts the repo.
+      - name: Push the tested image
+        run: |
+          docker load < image.tar.gz
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/plainspace-app"
+          for tag in latest "$GITHUB_SHA"; do
+            docker tag plainspace-app:ci "$IMAGE:$tag"
+            docker push "$IMAGE:$tag"
+          done

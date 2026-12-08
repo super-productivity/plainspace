@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 
-FROM node:22-alpine AS builder
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS builder
 WORKDIR /app
 
 # Cache npm install on manifests.
@@ -22,7 +22,7 @@ RUN npm run build --workspace @plainspace/web
 
 # ---
 
-FROM node:22-alpine AS prod-deps
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS prod-deps
 WORKDIR /app
 
 # Install only the server workspace's runtime graph. tsx is intentionally a
@@ -36,7 +36,7 @@ RUN npm ci --omit=dev --ignore-scripts --workspace @plainspace/server && \
 
 # ---
 
-FROM node:22-alpine AS runner
+FROM node:22-alpine@sha256:4e5e4d771c83a7427bf92fa7706b43a3bb0e0374ff2583319a4af2e46e05e694 AS runner
 WORKDIR /app
 
 ENV NODE_ENV=production \
