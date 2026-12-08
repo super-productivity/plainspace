@@ -25,8 +25,11 @@ export function getFocusableElements(root: HTMLElement | undefined): HTMLElement
 export function trapTab(e: KeyboardEvent, root: HTMLElement | undefined) {
   if (e.key !== 'Tab' || !root) return;
   const focusable = getFocusableElements(root);
-  const index = focusable.indexOf(document.activeElement as HTMLElement);
-  if (focusable.length && index !== (e.shiftKey ? 0 : focusable.length - 1)) return;
+  const active = document.activeElement;
+  const index = focusable.indexOf(active as HTMLElement);
+  // Focus on the container itself (a click on blank space) counts as inside.
+  if (focusable.length && active !== root && index !== (e.shiftKey ? 0 : focusable.length - 1))
+    return;
   e.preventDefault();
   (focusable.at(e.shiftKey ? -1 : 0) ?? root).focus();
 }

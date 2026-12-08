@@ -271,7 +271,6 @@ export default function AddPanelButton(props: AddPanelButtonProps) {
                           ref={(el) => {
                             optionRefs[idx] = el;
                           }}
-                          size="sm"
                           fieldClass={styles.optionField}
                           type="text"
                           value={value()}

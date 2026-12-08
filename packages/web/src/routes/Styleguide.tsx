@@ -852,7 +852,9 @@ export default function Styleguide() {
           The positioning primitive behind <code>Menu</code> and the reminder picker. Portaled and
           anchored to an element; flips above or clamps when it would leave the viewport. Escape or
           a tap on the backdrop closes it, and focus returns to the anchor. Consumers style the
-          surface via <code>class</code>.
+          surface via <code>class</code>. It is a modal <code>role="dialog"</code> by default, so
+          pass an <code>ariaLabel</code>, move focus inside on open, and Tab stays inside; menus
+          pass <code>role="menu"</code>.
         </p>
         <div class={styles.row}>
           <Button
@@ -869,8 +871,16 @@ export default function Styleguide() {
               align="start"
               onClose={() => setPopoverOpen(false)}
               class={styles.popoverDemo}
+              ariaLabel="Demo popover"
             >
-              Any content goes here.
+              <p>Any content goes here.</p>
+              <Button
+                size="sm"
+                ref={(el) => queueMicrotask(() => el.focus({ preventScroll: true }))}
+                onClick={() => setPopoverOpen(false)}
+              >
+                Done
+              </Button>
             </Popover>
           </Show>
         </div>

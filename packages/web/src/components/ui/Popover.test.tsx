@@ -45,4 +45,17 @@ describe('Popover', () => {
     fireEvent.keyDown(first, { key: 'Tab', shiftKey: true });
     expect(document.activeElement).toBe(last);
   });
+
+  // tabIndex=-1 lets a click on blank space focus the container itself; that
+  // is inside the popover, so Shift+Tab must wrap rather than escape.
+  it('wraps Shift+Tab from the focused container', () => {
+    const { last } = renderPopover();
+    const dialog = screen.getByRole('dialog');
+    dialog.focus();
+
+    const notPrevented = fireEvent.keyDown(dialog, { key: 'Tab', shiftKey: true });
+
+    expect(notPrevented).toBe(false);
+    expect(document.activeElement).toBe(last);
+  });
 });

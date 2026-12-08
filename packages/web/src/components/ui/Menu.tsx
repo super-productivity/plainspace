@@ -1,4 +1,4 @@
-import { Index, Show, createSignal, type JSX } from 'solid-js';
+import { Index, Show, createEffect, createSignal, on, type JSX } from 'solid-js';
 import Popover from './Popover';
 import styles from './Menu.module.css';
 
@@ -32,6 +32,19 @@ export default function Menu(props: MenuProps) {
   let triggerRef: HTMLButtonElement | undefined;
   const itemRefs: HTMLButtonElement[] = [];
   const [open, setOpen] = createSignal(false);
+
+  // Items are keyed by position, so if the count changes while open (e.g. a
+  // collaborator's reorder adds or drops "Move up"), the focused slot would
+  // silently hold a different action. Close instead; Popover returns focus to
+  // the trigger.
+  createEffect(
+    on(
+      () => open() && props.items.length,
+      (count, prev) => {
+        if (count && prev && count !== prev) setOpen(false);
+      },
+    ),
+  );
 
   function openMenu() {
     props.onOpen?.();
