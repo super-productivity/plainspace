@@ -9,6 +9,7 @@ import {
   members,
   items,
   lists,
+  scratchpads,
   creationVerifications,
   panels,
   polls,
@@ -47,7 +48,7 @@ import {
 } from '../lib/serialize.js';
 import type { PanelView } from '@plainspace/shared';
 import { checkRateLimit, getClientIp } from '../lib/rate-limit.js';
-import { ensureProjectDefaults } from '../services/project-defaults.js';
+import { seedProjectDefaults } from '../services/project-defaults.js';
 
 export const projectRoutes = new Hono();
 
@@ -150,7 +151,7 @@ projectRoutes.post('/', async (c) => {
 
     const token = await issueMemberToken(tx, member.id);
 
-    await ensureProjectDefaults(tx, { projectId: project.id, memberId: member.id });
+    await seedProjectDefaults(tx, { projectId: project.id, memberId: member.id });
 
     return { project, member, token };
   });
@@ -207,18 +208,24 @@ slugRoutes.get('/', authMiddleware, async (c) => {
   const project = c.get('project');
   const member = c.get('member');
 
-  const [projectMembers, projectItems, projectPanels] = await Promise.all([
-    db.query.members.findMany({
-      where: eq(members.projectId, project.id),
-    }),
-    db.query.items.findMany({
-      where: and(eq(items.projectId, project.id), isNull(items.deletedAt)),
-    }),
-    db.query.panels.findMany({
-      where: eq(panels.projectId, project.id),
-      orderBy: asc(panels.createdAt),
-    }),
-  ]);
+  const [projectMembers, projectItems, projectPanels, projectList, projectScratchpad] =
+    await Promise.all([
+      db.query.members.findMany({
+        where: eq(members.projectId, project.id),
+      }),
+      db.query.items.findMany({
+        where: and(eq(items.projectId, project.id), isNull(items.deletedAt)),
+      }),
+      db.query.panels.findMany({
+        where: eq(panels.projectId, project.id),
+        orderBy: asc(panels.createdAt),
+      }),
+      // Seeded on Space creation (seedProjectDefaults), so always present.
+      db.query.lists.findFirst({
+        where: and(eq(lists.projectId, project.id), isNull(lists.panelId)),
+      }),
+      db.query.scratchpads.findFirst({ where: eq(scratchpads.projectId, project.id) }),
+    ]);
 
   // Assemble flat PanelView[] in createdAt order: panel layout + per-type
   // content. Partition ids by type so polls load poll content and timeslots load
@@ -280,17 +287,12 @@ slugRoutes.get('/', authMiddleware, async (c) => {
     });
   }
 
-  const { list: projectList, scratchpad: projectScratchpad } = await ensureProjectDefaults(db, {
-    projectId: project.id,
-    memberId: member.id,
-  });
-
   return c.json({
     project: serializeProject(project),
-    list: serializeList(projectList),
+    list: serializeList(projectList!),
     items: projectItems.map(serializeItem),
     members: projectMembers.map((m) => serializeMember(m, member.id)),
-    scratchpad: serializeScratchpad(projectScratchpad),
+    scratchpad: serializeScratchpad(projectScratchpad!),
     // Attachments are disabled — see project CLAUDE.md "Attachments (disabled)".
     attachments: [],
     panels: serializedPanels,

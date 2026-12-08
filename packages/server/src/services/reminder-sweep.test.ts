@@ -313,10 +313,18 @@ describe('runReminderSweep', () => {
       await addItem(listIdFor, projectId, { remindAt: new Date(Date.now() - 60_000), assignedTo });
     }
 
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     await runReminderSweep();
 
-    // One over the cap: that send is dropped, not retried next tick.
+    // One over the cap: that send is dropped (logged, without the address), not
+    // retried next tick.
     expect(sendEmail).toHaveBeenCalledTimes(REMINDER_EMAILS_PER_DAY);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith('Reminder email capped', {
+      memberId: expect.any(String),
+      itemId: expect.any(String),
+    });
+    warn.mockRestore();
     await runReminderSweep();
     expect(sendEmail).toHaveBeenCalledTimes(REMINDER_EMAILS_PER_DAY);
   });

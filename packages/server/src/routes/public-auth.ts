@@ -18,6 +18,7 @@ import {
 import { emailIndex, encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
 import { serializeApiToken } from '../lib/serialize.js';
 import { issueMemberToken } from '../lib/member-tokens.js';
+import { readJson } from '../lib/json.js';
 import { findActiveToken, mintApiToken, revokeActiveTokens } from '../lib/api-token.js';
 import {
   CODE_EXPIRY_MS,
@@ -45,7 +46,7 @@ publicAuthRoutes.post('/find-spaces', async (c) => {
     return c.json({ error: 'Too many requests, please try again later' }, 429);
   }
 
-  const body = await c.req.json().catch(() => null);
+  const body = await readJson(c);
   const rawEmail = (body as { email?: string } | null)?.email;
   if (!rawEmail || !isValidEmail(rawEmail)) {
     return c.json({ error: 'Invalid email' }, 422);
@@ -126,7 +127,7 @@ publicAuthRoutes.post('/request-creation-code', async (c) => {
     return c.json({ error: 'Too many requests, please try again later' }, 429);
   }
 
-  const body = await c.req.json().catch(() => null);
+  const body = await readJson(c);
   const parsed = RequestCreationCodeSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: 'Invalid email' }, 422);
@@ -217,7 +218,7 @@ publicAuthRoutes.post('/connect', async (c) => {
     return c.json({ error: 'Too many attempts, please try again later' }, 429);
   }
 
-  const body = await c.req.json().catch(() => null);
+  const body = await readJson(c);
   const parsed = ConnectRequestSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: 'Invalid request' }, 422);
