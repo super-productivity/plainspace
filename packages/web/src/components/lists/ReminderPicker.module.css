@@ -26,9 +26,7 @@
 
 @media (prefers-reduced-motion: no-preference) {
   .day,
-  .navButton,
-  .save,
-  .clear {
+  .navButton {
     transition:
       background 120ms ease,
       color 120ms ease,
@@ -206,36 +204,4 @@
   /* Hairline footer separating the live summary from the commit buttons. */
   border-top: 1px solid var(--color-border);
   padding-top: var(--space-sm);
-}
-
-.save,
-.clear {
-  font-size: var(--text-sm);
-  font-family: inherit;
-  min-height: 32px;
-  padding: 6px 16px;
-  border-radius: var(--radius-sm);
-  border: 1px solid transparent;
-  cursor: pointer;
-}
-
-.save {
-  background: var(--color-accent);
-  color: var(--color-on-accent);
-}
-
-.save:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-.clear {
-  background: transparent;
-  color: var(--color-text-secondary);
-  border-color: var(--color-border);
-}
-
-.clear:hover {
-  color: var(--color-danger);
-  border-color: var(--color-danger);
 }

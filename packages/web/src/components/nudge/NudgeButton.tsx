@@ -1,7 +1,7 @@
 import { createSignal, Show, onCleanup } from 'solid-js';
 import { api } from '../../lib/api';
 import { copyText } from '../../lib/clipboard';
-import { Dialog } from '../ui';
+import { Button, Dialog } from '../ui';
 import styles from './NudgeButton.module.css';
 
 interface NudgeButtonProps {
@@ -104,25 +104,26 @@ export default function NudgeButton(props: NudgeButtonProps) {
           </pre>
           <div class={styles.modalActions}>
             <Show when={nativeShareAvailable()}>
-              <button
-                class={styles.primaryButton}
+              <Button
+                class={styles.grow}
                 onClick={handleNativeShare}
                 disabled={sharing()}
                 data-testid="nudge-native-share-button"
               >
                 {sharing() ? 'Sharing...' : 'Share'}
-              </button>
+              </Button>
             </Show>
-            <button
-              class={nativeShareAvailable() ? styles.secondaryButton : styles.primaryButton}
+            <Button
+              variant={nativeShareAvailable() ? 'secondary' : 'primary'}
+              class={styles.grow}
               onClick={handleCopy}
               data-testid="nudge-copy-button"
             >
               {copied() ? 'Copied!' : 'Copy to clipboard'}
-            </button>
-            <button class={styles.closeButton} onClick={() => setShowPreview(false)}>
+            </Button>
+            <Button variant="ghost" onClick={() => setShowPreview(false)}>
               Close
-            </button>
+            </Button>
           </div>
         </Dialog>
       </Show>
