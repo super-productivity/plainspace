@@ -1,6 +1,6 @@
 import { For, Show, createMemo, createSignal, onMount, untrack } from 'solid-js';
 import type { RepeatRule } from '@plainspace/shared';
-import { Chip, Popover } from '../ui';
+import { Button, Chip, Popover } from '../ui';
 import styles from './ReminderPicker.module.css';
 
 // The rule the client sends — the server owns `anchor`, so it's never in the
@@ -560,19 +560,18 @@ export default function ReminderPicker(props: ReminderPickerProps) {
 
       <div class={styles.actions}>
         {props.remindAt && (
-          <button type="button" class={styles.clear} onClick={clear} data-testid="reminder-clear">
+          <Button variant="ghost" size="sm" onClick={clear} data-testid="reminder-clear">
             Clear
-          </button>
+          </Button>
         )}
-        <button
-          type="button"
-          class={styles.save}
+        <Button
+          size="sm"
           onClick={commit}
           disabled={!selected() || isPast()}
           data-testid="reminder-save"
         >
           Save
-        </button>
+        </Button>
       </div>
     </Popover>
   );

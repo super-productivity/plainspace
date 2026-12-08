@@ -254,6 +254,13 @@ export const items = pgTable(
     index('idx_items_assigned_to')
       .on(table.assignedTo)
       .where(sql`assigned_to IS NOT NULL`),
+    // Member deletion (SET NULL) looks rows up by these FKs.
+    index('idx_items_checked_by')
+      .on(table.checkedBy)
+      .where(sql`checked_by IS NOT NULL`),
+    index('idx_items_created_by')
+      .on(table.createdBy)
+      .where(sql`created_by IS NOT NULL`),
     // Partial index for the sweep's per-tick claim (due reminders). Fired rows
     // keep remind_at and stay in this index until checked off; the claim filters
     // out already-notified ones by notified_at — acceptable at single-node scale
@@ -436,6 +443,10 @@ export const activity = pgTable(
     index('idx_activity_project_created').on(table.projectId, table.createdAt),
     // Item deletes scrub the item's activity rows by target.
     index('idx_activity_target').on(table.targetId),
+    // Member deletion (SET NULL) looks rows up by member.
+    index('idx_activity_member')
+      .on(table.memberId)
+      .where(sql`member_id IS NOT NULL`),
   ],
 );
 
@@ -480,7 +491,11 @@ export const pollVotes = pgTable(
       .references(() => members.id, { onDelete: 'cascade' }),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   },
-  (t) => [uniqueIndex('idx_poll_votes_panel_member').on(t.panelId, t.memberId)],
+  (t) => [
+    uniqueIndex('idx_poll_votes_panel_member').on(t.panelId, t.memberId),
+    // Member deletion cascades by member_id; the unique index leads with panel_id.
+    index('idx_poll_votes_member').on(t.memberId),
+  ],
 );
 
 export const timeslots = pgTable('timeslots', {
@@ -510,5 +525,6 @@ export const timeslotResponses = pgTable(
   // a member may mark many slots. Don't "fix" this back to the poll shape.
   (t) => [
     uniqueIndex('idx_timeslot_responses_panel_member_slot').on(t.panelId, t.memberId, t.slotId),
+    index('idx_timeslot_responses_member').on(t.memberId),
   ],
 );

@@ -8,7 +8,7 @@ export { default as ConfirmDialog } from './ConfirmDialog';
 export { default as Dialog } from './Dialog';
 export { default as DisclosureSection } from './DisclosureSection';
 export { default as FormCard } from './FormCard';
-export { default as IconDeleteButton } from './IconDeleteButton';
+export { default as IconDeleteButton, TrashIcon } from './IconDeleteButton';
 export { default as InlineRename } from './InlineRename';
 export { default as LegalNotice } from './LegalNotice';
 export { default as LegalPage } from './LegalPage';

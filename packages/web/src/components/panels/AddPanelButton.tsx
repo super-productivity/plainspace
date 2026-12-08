@@ -267,11 +267,12 @@ export default function AddPanelButton(props: AddPanelButtonProps) {
                   <Index each={rows()}>
                     {(value, idx) => (
                       <div class={styles.optionRow}>
-                        <input
+                        <TextField
                           ref={(el) => {
                             optionRefs[idx] = el;
                           }}
-                          class={styles.optionInput}
+                          size="sm"
+                          fieldClass={styles.optionField}
                           type="text"
                           value={value()}
                           onInput={(e) => updateRow(idx, e.currentTarget.value)}

@@ -31,8 +31,8 @@ type ItemRow = typeof items.$inferSelect;
 // effective remindAt → caller 422s). The server owns the immutable `anchor`:
 // it's (re)stamped only on rule creation (null → non-null) or an explicit
 // re-schedule (payload sets a non-null remindAt); every other PATCH preserves
-// the stored anchor, so retry/DST-shifted remind_at values never leak into the
-// series. Clearing remindAt (null) cascades to repeat:null; clearing repeat
+// the stored anchor, so an advanced or DST-shifted remind_at never leaks into
+// the series. Clearing remindAt (null) cascades to repeat:null; clearing repeat
 // leaves remindAt as a one-shot reminder.
 export function applyRepeatUpdate(
   updates: Partial<typeof items.$inferInsert>,
@@ -313,7 +313,7 @@ itemRoutes.patch('/:itemId', authMiddleware, uuidParam('itemId'), async (c) => {
     // stamp it from the effective remindAt — but only when the rule is first
     // created or when the request explicitly re-schedules (sets a non-null
     // remindAt). On every other PATCH the existing anchor is preserved, so a
-    // rename/reorder/check can't leak a retry- or DST-shifted remind_at into
+    // rename/reorder/check can't leak an advanced or DST-shifted remind_at into
     // the series. The sweep never touches the anchor.
     if (!applyRepeatUpdate(updates, parsed.data, existing)) {
       return { error: 'repeat_requires_remind_at' as const };

@@ -1,4 +1,5 @@
 import { createSignal, createUniqueId, For, Show } from 'solid-js';
+import { A } from '@solidjs/router';
 import type {
   ActivityEntry,
   Attachment,
@@ -27,6 +28,7 @@ import {
   InlineRename,
   LegalNotice,
   Menu,
+  Popover,
   SegmentedControl,
   TextField,
 } from '../components/ui';
@@ -527,6 +529,8 @@ export default function Styleguide() {
   const [demoCollapsed, setDemoCollapsed] = createSignal(false);
   const demoCollapseBodyId = createUniqueId();
   let focusDemoHeading: HTMLHeadingElement | undefined;
+  let popoverDemoAnchor: HTMLButtonElement | undefined;
+  const [popoverOpen, setPopoverOpen] = createSignal(false);
   const [demoDisclosureOpen, setDemoDisclosureOpen] = createSignal(false);
 
   useDocumentTitle(() => 'Styleguide — Plainspace');
@@ -617,7 +621,15 @@ export default function Styleguide() {
           <Button variant="danger">Danger</Button>
           <Button disabled>Disabled</Button>
           <IconDeleteButton label="Delete (demo)" onClick={() => undefined} />
+          <Button variant="ghost" size="icon" aria-label="Close (demo)">
+            ×
+          </Button>
         </div>
+        <p class={styles.helperText}>
+          <code>size="icon"</code> is a square touch target for icon-only buttons (always pass an{' '}
+          <code>aria-label</code>). <code>IconDeleteButton</code> is the compact, muted trash
+          button; its <code>TrashIcon</code> glyph is shared with list-item delete actions.
+        </p>
       </section>
 
       <section class={styles.section}>
@@ -831,6 +843,36 @@ export default function Styleguide() {
           <span>
             last action: <code>{lastMenuAction()}</code>
           </span>
+        </div>
+      </section>
+
+      <section class={styles.section}>
+        <h2 class={styles.sectionTitle}>Popover</h2>
+        <p class={styles.helperText}>
+          The positioning primitive behind <code>Menu</code> and the reminder picker. Portaled and
+          anchored to an element; flips above or clamps when it would leave the viewport. Escape or
+          a tap on the backdrop closes it, and focus returns to the anchor. Consumers style the
+          surface via <code>class</code>.
+        </p>
+        <div class={styles.row}>
+          <Button
+            variant="secondary"
+            ref={popoverDemoAnchor}
+            onClick={() => setPopoverOpen(!popoverOpen())}
+            aria-expanded={popoverOpen()}
+          >
+            Open popover
+          </Button>
+          <Show when={popoverOpen()}>
+            <Popover
+              anchor={popoverDemoAnchor!}
+              align="start"
+              onClose={() => setPopoverOpen(false)}
+              class={styles.popoverDemo}
+            >
+              Any content goes here.
+            </Popover>
+          </Show>
         </div>
       </section>
 
@@ -1140,6 +1182,17 @@ export default function Styleguide() {
           <LegalNotice action="creating a Space" />
           <LegalNotice action="joining this Space" />
         </div>
+      </section>
+
+      <section class={styles.section}>
+        <h2 class={styles.sectionTitle}>Legal Page</h2>
+        <p class={styles.helperText}>
+          <code>LegalPage</code> is the full-page shell for legal routes: it sets the document
+          title, renders the <code>h1</code>, an optional <code>meta</code> line (e.g. "Last
+          updated"), the prose body, and a back link. It owns the page's <code>main</code>, so it
+          isn't embedded here — see it live on <A href="/terms">Terms</A>,{' '}
+          <A href="/privacy">Privacy</A>, or <A href="/impressum">Impressum</A>.
+        </p>
       </section>
     </main>
   );
