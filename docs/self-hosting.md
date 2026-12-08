@@ -187,21 +187,10 @@ server {
         proxy_read_timeout 1h;
         proxy_send_timeout 1h;
 
-        # Baseline security headers. Note: once a location block has any
-        # add_header, nginx stops inheriting server-level headers — repeat
-        # them all here.
+        # HSTS is the TLS terminator's job. The app itself sends the other
+        # security headers (CSP, nosniff, Referrer-Policy, Permissions-Policy;
+        # see packages/server/src/app.ts), so don't repeat them here.
         add_header Strict-Transport-Security "max-age=15768000; includeSubDomains" always;
-        add_header X-Content-Type-Options "nosniff" always;
-        add_header X-Frame-Options "SAMEORIGIN" always;
-        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-        add_header Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()" always;
-        # CSP: the app loads only /assets/*.js from self, no third-party
-        # CDN. Inline styles are needed (Vite emits some; the SPA sets CSS
-        # custom properties); inline scripts are not. frame-ancestors lets
-        # browser extensions (e.g. custom new-tab pages) embed a Space while
-        # still blocking ordinary websites from framing it (clickjacking);
-        # modern browsers ignore X-Frame-Options once it is present.
-        add_header Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'self' chrome-extension: moz-extension:; base-uri 'self'; form-action 'self'" always;
     }
 }
 ```
@@ -217,14 +206,8 @@ plainspace.example.com {
     reverse_proxy 127.0.0.1:3000 {
         flush_interval -1   # stream SSE immediately, no buffering
     }
-    header {
-        Strict-Transport-Security "max-age=15768000; includeSubDomains"
-        X-Content-Type-Options "nosniff"
-        X-Frame-Options "SAMEORIGIN"
-        Referrer-Policy "strict-origin-when-cross-origin"
-        Permissions-Policy "camera=(), microphone=(), geolocation=(), payment=()"
-        Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'self' chrome-extension: moz-extension:; base-uri 'self'; form-action 'self'"
-    }
+    # The app sends CSP and the other security headers itself.
+    header Strict-Transport-Security "max-age=15768000; includeSubDomains"
 }
 ```
 

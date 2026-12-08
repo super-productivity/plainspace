@@ -84,28 +84,9 @@
   gap: 8px;
 }
 
-.optionInput {
+.optionField {
   flex: 1;
   min-width: 0;
-  padding: 8px 12px;
-  font: inherit;
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-sm);
-  color: var(--color-text);
-}
-
-.optionInput:focus {
-  outline: 2px solid var(--color-focus-ring);
-  outline-offset: 1px;
-  border-color: var(--color-accent);
-}
-
-/* 16px floor on mobile: keeps iOS Safari from zooming on focus. */
-@media (max-width: 720px) {
-  .optionInput {
-    font-size: 16px;
-  }
 }
 
 .removeRow {

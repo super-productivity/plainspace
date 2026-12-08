@@ -83,7 +83,7 @@ const member = {
   joinedAt: '2026-01-01T00:00:00.000Z',
 } as Member;
 
-function renderPanel(focusEmailVerification = false, currentMember = member) {
+function renderPanel(focusEmailVerification = false, currentMember = member, onClose = vi.fn()) {
   return render(() => (
     <MemberList
       project={project}
@@ -94,7 +94,7 @@ function renderPanel(focusEmailVerification = false, currentMember = member) {
       isCreator
       slug="weekend"
       focusEmailVerification={focusEmailVerification}
-      onClose={vi.fn()}
+      onClose={onClose}
     />
   ));
 }
@@ -105,6 +105,14 @@ beforeEach(() => {
 });
 
 describe('MemberList progressive disclosure', () => {
+  it('closes from the header close button', () => {
+    const onClose = vi.fn();
+    renderPanel(false, member, onClose);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
   it('shows People first and keeps account, Space settings, and Advanced collapsed initially', () => {
     renderPanel();
 
