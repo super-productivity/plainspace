@@ -186,10 +186,12 @@ export default function MemberList(props: MemberListProps) {
   // Drop this device's session for the current Space and return home. Shared by
   // the leave and delete-Space flows: in both, our member row + token are
   // already gone server-side, so we clear the local mirror to match.
-  function leaveSpaceLocally() {
-    // Not awaited: it reads the token up front, and its push-service call can
-    // be slow. The browser-side unsubscribe rules live in clearPushSubscription.
-    void clearPushSubscription(props.slug);
+  async function leaveSpaceLocally() {
+    // The server already closed our stream; stop it now so a reconnect can't
+    // 401 into the sign-in page while the push cleanup (awaited, so it finishes
+    // before we navigate away) runs.
+    disconnectSSE();
+    await clearPushSubscription(props.slug);
     clearLocalSession();
   }
 
@@ -209,7 +211,7 @@ export default function MemberList(props: MemberListProps) {
     setConfirmingLeave(false);
     try {
       await api.deleteSelf(props.slug);
-      leaveSpaceLocally();
+      await leaveSpaceLocally();
     } catch {
       addToast('Could not leave the Space. Please try again.');
     }
@@ -219,7 +221,7 @@ export default function MemberList(props: MemberListProps) {
     setConfirmingDelete(false);
     try {
       await api.deleteSpace(props.slug);
-      leaveSpaceLocally();
+      await leaveSpaceLocally();
     } catch {
       addToast('Could not delete the Space. Please try again.');
     }

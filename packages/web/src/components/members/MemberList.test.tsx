@@ -218,23 +218,23 @@ describe('MemberList progressive disclosure', () => {
 });
 
 describe('MemberList leaving', () => {
-  it('stops the stream and clears the identity without waiting for push cleanup', async () => {
+  it('stops the stream before push cleanup and clears the identity after it', async () => {
     api.deleteSelf.mockResolvedValue(undefined);
-    // A push-service call that never settles must not hold the token in place
-    // while the server-closed stream reconnects into a 401.
-    vi.mocked(clearPushSubscription).mockReturnValue(new Promise(() => {}));
+    let finishCleanup: () => void = () => {};
+    vi.mocked(clearPushSubscription).mockReturnValue(
+      new Promise<void>((resolve) => (finishCleanup = resolve)),
+    );
     renderPanel();
 
     fireEvent.click(screen.getByTestId('account-toggle-button'));
     fireEvent.click(screen.getByTestId('leave-space-button'));
     fireEvent.click(screen.getByTestId('confirm-dialog-confirm'));
 
+    // The server-closed stream must not reconnect into a 401 meanwhile.
+    await waitFor(() => expect(disconnectSSE).toHaveBeenCalled());
+    expect(clearIdentity).not.toHaveBeenCalled();
+    finishCleanup();
     await waitFor(() => expect(clearIdentity).toHaveBeenCalledWith('weekend'));
-    expect(disconnectSSE).toHaveBeenCalled();
-    // Started first, so it captures the token before the identity is cleared.
-    expect(vi.mocked(clearPushSubscription).mock.invocationCallOrder[0]).toBeLessThan(
-      vi.mocked(clearIdentity).mock.invocationCallOrder[0],
-    );
   });
 
   it('deletes the push subscription before revoking the session on sign-out', async () => {
