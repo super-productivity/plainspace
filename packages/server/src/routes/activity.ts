@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { eq, and, lt, desc, inArray, sql } from 'drizzle-orm';
+import { eq, and, desc, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/connection.js';
 import { activity } from '../db/schema.js';
 import { ACTIVITY_ACTIONS, ACTIVITY_PAGE_SIZE } from '@plainspace/shared';
@@ -11,12 +11,10 @@ import { isUuid } from '../middleware/uuid-param.js';
 export const activityRoutes = new Hono<{ Variables: ProjectContext & AuthContext }>();
 
 // GET /api/projects/:slug/activity?beforeId=<activity UUID>&limit=30
-// `before=<ISO-8601>` remains accepted for older clients, but IDs are the
-// stable cursor: the timestamp is resolved inside Postgres at full precision.
+// The cursor's timestamp is resolved inside Postgres at full precision.
 activityRoutes.get('/', authMiddleware, async (c) => {
   const project = c.get('project');
 
-  const before = c.req.query('before');
   const beforeId = c.req.query('beforeId');
   const parsedLimit = parseInt(c.req.query('limit') || String(ACTIVITY_PAGE_SIZE), 10);
   const limit = Number.isNaN(parsedLimit)
@@ -48,12 +46,6 @@ activityRoutes.get('/', authMiddleware, async (c) => {
         WHERE cursor.id = ${beforeId} AND cursor.project_id = ${project.id}
       )
     `);
-  } else if (before) {
-    const beforeDate = new Date(before);
-    if (Number.isNaN(beforeDate.getTime())) {
-      return c.json({ error: 'Invalid `before` timestamp' }, 400);
-    }
-    conditions.push(lt(activity.createdAt, beforeDate));
   }
 
   const entries = await db.query.activity.findMany({

@@ -30,7 +30,7 @@ import { recordActivity } from '../services/activity.js';
 import { softDeleteItem } from '../services/item-deletion.js';
 import { serializeItem, serializeProject } from '../lib/serialize.js';
 import { encryptedEmailFields, normalizeEmail } from '../lib/email-crypto.js';
-import { ensureProjectDefaults } from '../services/project-defaults.js';
+import { seedProjectDefaults } from '../services/project-defaults.js';
 import { recurrenceUpdateOnCheck } from '../lib/next-occurrence.js';
 import { applyRepeatUpdate } from './items.js';
 import { checkRateLimit } from '../lib/rate-limit.js';
@@ -352,7 +352,7 @@ async function createTask(c: Context<{ Variables: ApiTokenContext }>, teamSpaceI
   }
 
   // The primary (hero) list — panel_id IS NULL — is always present
-  // (ensureProjectDefaults seeds it on Space creation); the guard is for the
+  // (seedProjectDefaults seeds it on Space creation); the guard is for the
   // impossible-missing case only.
   const list = await db.query.lists.findFirst({
     where: and(eq(lists.projectId, project.id), isNull(lists.panelId)),
@@ -1095,7 +1095,7 @@ integrationRoutes.post('/spaces', async (c) => {
       })
       .returning();
 
-    await ensureProjectDefaults(tx, { projectId: project.id, memberId: member.id });
+    await seedProjectDefaults(tx, { projectId: project.id, memberId: member.id });
     return { project, member };
   });
 

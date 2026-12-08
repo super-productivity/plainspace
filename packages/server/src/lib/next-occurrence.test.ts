@@ -34,8 +34,7 @@ describe('nextOccurrence — anchor is first occurrence', () => {
 
   it('counts a rule-violating anchor as the first occurrence (Tue anchor + byWeekday MO)', () => {
     // 2026-06-16 is a Tuesday; the rule only allows Mondays. DTSTART semantics
-    // still make the anchor the first occurrence, else the sweep's first fire
-    // would fail the isOccurrence check and never reactivate.
+    // still make the anchor the first occurrence, so the series starts there.
     const rule: RepeatRule = {
       freq: 'weekly',
       interval: 1,

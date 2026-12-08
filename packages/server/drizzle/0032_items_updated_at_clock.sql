@@ -13,5 +13,4 @@ BEGIN
   RETURN NEW;
 END;
 $$ LANGUAGE plpgsql;--> statement-breakpoint
-DROP TRIGGER "trg_items_updated_at" ON "items";--> statement-breakpoint
-CREATE TRIGGER "trg_items_updated_at" BEFORE INSERT OR UPDATE ON "items" FOR EACH ROW EXECUTE FUNCTION "set_items_updated_at"();
+CREATE OR REPLACE TRIGGER "trg_items_updated_at" BEFORE INSERT OR UPDATE ON "items" FOR EACH ROW EXECUTE FUNCTION "set_items_updated_at"();

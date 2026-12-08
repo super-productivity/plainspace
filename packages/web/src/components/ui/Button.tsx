@@ -3,7 +3,8 @@ import { splitProps } from 'solid-js';
 import styles from './Button.module.css';
 
 type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger';
-type ButtonSize = 'sm' | 'md';
+/** `icon` is a square touch target for icon-only buttons (pass an aria-label). */
+type ButtonSize = 'sm' | 'md' | 'icon';
 
 interface ButtonProps extends Omit<JSX.ButtonHTMLAttributes<HTMLButtonElement>, 'class'> {
   variant?: ButtonVariant;

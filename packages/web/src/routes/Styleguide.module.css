@@ -234,3 +234,11 @@
   flex-direction: column;
   gap: var(--space-sm);
 }
+
+.popoverDemo {
+  background: var(--color-surface-raised);
+  border: 1px solid var(--color-border-strong);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-md);
+  padding: var(--space-sm) var(--space-md);
+}

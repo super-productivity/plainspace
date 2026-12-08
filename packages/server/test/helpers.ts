@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { TOS_VERSION, type RepeatRule } from '@plainspace/shared';
 import { db } from '../src/db/connection.js';
-import { items, lists, members, memberTokens, projects } from '../src/db/schema.js';
+import { items, lists, members, memberTokens, projects, scratchpads } from '../src/db/schema.js';
 import { hashToken } from '../src/lib/crypto.js';
 import { encryptedEmailFields } from '../src/lib/email-crypto.js';
 
@@ -16,7 +16,8 @@ function nextSlug(): string {
 }
 
 /**
- * Insert a project + a single list and return both. Tests that need members
+ * Insert a project + its default list and scratchpad (mirroring
+ * seedProjectDefaults) and return the project and list id. Tests that need members
  * call addMember() afterwards.
  */
 export async function createProject(name = 'Test project'): Promise<{
@@ -28,6 +29,7 @@ export async function createProject(name = 'Test project'): Promise<{
     .insert(lists)
     .values({ projectId: project.id, columns: [{ id: 'todo', name: 'To do' }] })
     .returning();
+  await db.insert(scratchpads).values({ projectId: project.id });
   return { project, listId: list.id };
 }
 

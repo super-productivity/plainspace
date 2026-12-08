@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import { bodyLimit } from 'hono/body-limit';
+import { secureHeaders } from 'hono/secure-headers';
 import { HTTPException } from 'hono/http-exception';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { projectRoutes } from './routes/projects.js';
@@ -22,6 +23,36 @@ export function createApp() {
   // potential browser-based tools aren't blocked.
   app.use('*', cors());
   app.use('*', logger());
+
+  // Defence in depth for the bearer token in localStorage: even if an XSS sink
+  // ever appears, the CSP blocks inline/third-party script. Set here, not only
+  // at the proxy, so a self-host with a bare proxy still gets it. The Vite
+  // build and the Workbox SW load only same-origin scripts; inline styles stay
+  // allowed (Solid templates emit style attributes). frame-ancestors lets
+  // browser extensions (custom new-tab pages) embed a Space but blocks other
+  // sites (clickjacking) — so no X-Frame-Options, which can't express that.
+  // HSTS belongs to the TLS-terminating proxy (docs/self-hosting.md §5).
+  app.use(
+    '*',
+    secureHeaders({
+      contentSecurityPolicy: {
+        defaultSrc: ["'self'"],
+        scriptSrc: ["'self'"],
+        styleSrc: ["'self'", "'unsafe-inline'"],
+        imgSrc: ["'self'", 'data:'],
+        fontSrc: ["'self'"],
+        connectSrc: ["'self'"],
+        frameAncestors: ["'self'", 'chrome-extension:', 'moz-extension:'],
+        baseUri: ["'self'"],
+        formAction: ["'self'"],
+        objectSrc: ["'none'"],
+      },
+      xFrameOptions: false,
+      strictTransportSecurity: false,
+      referrerPolicy: 'strict-origin-when-cross-origin',
+      permissionsPolicy: { camera: [], microphone: [], geolocation: [], payment: [] },
+    }),
+  );
 
   // Cap request bodies before per-route zod validation, so an oversized
   // payload is rejected at the edge instead of being parsed into memory.
