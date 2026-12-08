@@ -1,6 +1,6 @@
 import type { JSX } from 'solid-js';
 import { describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@solidjs/testing-library';
+import { fireEvent, render, screen } from '@solidjs/testing-library';
 
 vi.mock('@solidjs/router', () => ({
   A: (props: { href: string; children?: JSX.Element }) => <a href={props.href}>{props.children}</a>,
@@ -24,5 +24,19 @@ describe('Styleguide', () => {
     const controls = collapseToggle.getAttribute('aria-controls');
     expect(controls).toBeTruthy();
     expect(document.getElementById(controls!)).toBeTruthy();
+  });
+
+  it('demos Popover and documents LegalPage', () => {
+    render(() => <Styleguide />);
+
+    const trigger = screen.getByRole('button', { name: 'Open popover' });
+    fireEvent.click(trigger);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
+    expect(screen.getByText('Any content goes here.')).toBeTruthy();
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByText('Any content goes here.')).toBeNull();
+
+    expect(screen.getByRole('heading', { level: 2, name: 'Legal Page' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Impressum' }).getAttribute('href')).toBe('/impressum');
   });
 });
