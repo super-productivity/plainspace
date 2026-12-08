@@ -143,6 +143,7 @@ export default function MobileQuickActions(props: MobileQuickActionsProps) {
   return (
     <div
       class={styles.bar}
+      data-quick-actions
       role="group"
       aria-label="Quick actions"
       aria-hidden={hidden() ? 'true' : undefined}

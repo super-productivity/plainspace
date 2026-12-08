@@ -114,9 +114,10 @@
 }
 
 @media (max-width: 760px) {
-  /* Keep toasts visible above the floating MobileQuickActions pill on Space
-     pages. The pill is ~48 px tall + safe-bottom; add ~8 px breathing room. */
-  .host {
+  /* Keep toasts above the floating MobileQuickActions pill while it is shown
+     (Space pages only). The pill is ~48 px tall + safe-bottom; add ~8 px
+     breathing room. Other routes keep the toasts at the bottom edge. */
+  :global(body:has([data-quick-actions]:not([data-hidden]))) .host {
     bottom: calc(var(--space-md) + var(--safe-bottom) + 56px);
   }
 }

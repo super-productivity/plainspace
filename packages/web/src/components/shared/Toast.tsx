@@ -1,4 +1,5 @@
-import { For, Show, createSignal, onCleanup } from 'solid-js';
+import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js';
+import { reloadForUpdate, updateReady } from '../../lib/sw';
 import { dismissToast, toasts } from '../../lib/toast';
 import styles from './Toast.module.css';
 
@@ -110,6 +111,29 @@ export function ToastHost() {
           />
         )}
       </For>
+      <PWAUpdateToast />
     </div>
+  );
+}
+
+// Lives in ToastHost so it stacks with the other toasts (and shares their live
+// region) instead of overlapping them at the same fixed spot.
+function PWAUpdateToast() {
+  const [dismissed, setDismissed] = createSignal(false);
+  // Reset dismissal when another update comes in later (updateReady notifies
+  // on every onNeedRefresh, not only on false -> true).
+  createEffect(() => {
+    if (updateReady()) setDismissed(false);
+  });
+  return (
+    <Show when={updateReady() && !dismissed()}>
+      <Toast
+        message="A new version is available."
+        actionLabel="Reload"
+        action={reloadForUpdate}
+        onDismiss={() => setDismissed(true)}
+        duration={60_000}
+      />
+    </Show>
   );
 }
