@@ -26,6 +26,10 @@ import {
   generateCode,
 } from '../lib/email-codes.js';
 
+// drizzle wraps driver errors in DrizzleQueryError; the Postgres code is on `cause`.
+const isUniqueViolation = (err: unknown) =>
+  (err as { cause?: { code?: string } } | null)?.cause?.code === '23505';
+
 const VERIFY_ATTEMPT_WINDOW_MS = 10 * 60 * 1000;
 const VERIFY_ATTEMPT_MEMBER_LIMIT = 6;
 const VERIFY_ATTEMPT_EMAIL_LIMIT = 6;
@@ -112,9 +116,9 @@ verificationRoutes.post('/request-verification', authMiddleware, async (c) => {
     await sendVerificationCode(email, code, project.name);
   } catch (err) {
     // Don't leave a code the user never received, which would also 429 their
-    // retry for the full window. Refund the throttles, as request-creation-code does.
+    // retry for the full window. Refund the per-email slot (not the per-IP one,
+    // so a failing relay doesn't lift the IP cap), as request-creation-code does.
     await db.delete(emailVerifications).where(eq(emailVerifications.memberId, member.id));
-    releaseRateLimit(ipKey);
     releaseRateLimit(emailKey);
     throw err;
   }
@@ -230,7 +234,7 @@ verificationRoutes.post('/verify', authMiddleware, async (c) => {
       // for both, but idx_members_project_email_verified rejects the second
       // writer. Surface the same merge path. canonicalDisplayName stays null —
       // the client falls back to generic wording.
-      if (err instanceof Error && (err as { code?: string }).code === '23505') {
+      if (isUniqueViolation(err)) {
         return { ok: false, reason: 'merge-available', canonicalDisplayName: null };
       }
       throw err;
@@ -457,7 +461,7 @@ verificationRoutes.post('/connect-verified', authMiddleware, async (c) => {
     } catch (err) {
       // A concurrent verifier won the unique index in the gap above. Vanishingly
       // rare (caller just joined); ask them to reopen rather than racing a merge.
-      if (err instanceof Error && (err as { code?: string }).code === '23505') {
+      if (isUniqueViolation(err)) {
         return { kind: 'conflict' };
       }
       throw err;

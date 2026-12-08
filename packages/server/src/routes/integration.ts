@@ -76,13 +76,16 @@ async function queueAssignmentNotification(
     });
 }
 
+// An SP retry or echo re-sends the current schedule; it is not a reschedule.
+const isSameSchedule = (item: ItemRow, scheduledAt: string | null) =>
+  (item.remindAt?.getTime() ?? null) === (scheduledAt === null ? null : Date.parse(scheduledAt));
+
 function scheduleUpdates(item: ItemRow, scheduledAt: string | null): Partial<ItemRow> | null {
   // Removing a recurring schedule would discard the Space's repeat rule.
   if (scheduledAt === null && item.repeat) return null;
-  // Re-sending the current schedule (an SP retry or echo) must not re-arm an
-  // already-delivered reminder or re-anchor its series: write it back as is.
-  const next = scheduledAt === null ? null : Date.parse(scheduledAt);
-  if ((item.remindAt?.getTime() ?? null) === next) return { remindAt: item.remindAt };
+  // An echo must not re-arm an already-delivered reminder or re-anchor its
+  // series: write it back as is.
+  if (isSameSchedule(item, scheduledAt)) return { remindAt: item.remindAt };
   const updates: Partial<ItemRow> = {
     remindAt: scheduledAt ? new Date(scheduledAt) : null,
     notifiedAt: null,
@@ -495,7 +498,7 @@ integrationRoutes.patch('/tasks/:taskId', async (c) => {
       // remind_at to the next occurrence on complete (roll back on un-complete)
       // and free notified_at, so a recurring task completed from SP isn't
       // reopened by the day-start sweep. Skipped when this PATCH re-schedules.
-      if (scheduledAt === undefined) {
+      if (scheduledAt === undefined || isSameSchedule(item, scheduledAt)) {
         Object.assign(updates, recurrenceUpdateOnCheck(item, done, new Date()));
       }
     }

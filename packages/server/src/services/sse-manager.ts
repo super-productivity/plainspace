@@ -70,7 +70,13 @@ export class SSEManager {
     const memberClients = [...clients].filter((c) => c.memberId === memberId);
     while (memberClients.length >= MAX_STREAMS_PER_MEMBER) {
       const oldest = memberClients.shift()!;
-      this.removeClientFromSet(projectId, clients, oldest, { closeStream: true, evicted: true });
+      // Tell it why first (removal ends the route's stream before a later write
+      // could land): a client that just saw its stream drop reconnects, which
+      // would evict the member's next-oldest stream, and so on forever (4
+      // tabs/devices ≈ one reconnect a second). Removal is idempotent.
+      const evict = () =>
+        this.removeClientFromSet(projectId, clients, oldest, { closeStream: true });
+      void writeWithTimeout(oldest, { event: 'stream.evicted', data: '{}' }).then(evict, evict);
     }
 
     clients.add(client);
@@ -190,7 +196,7 @@ export class SSEManager {
     projectId: string,
     clients: Set<SSEClient>,
     client: SSEClient,
-    options: { closeStream?: boolean; evicted?: boolean } = {},
+    options: { closeStream?: boolean } = {},
   ): void {
     if (!clients.delete(client)) return;
 
@@ -208,22 +214,12 @@ export class SSEManager {
     }
 
     if (options.closeStream) {
-      const close = () => {
-        try {
-          void client.stream.close().catch(() => {
-            // Stream may already be closed; ignore.
-          });
-        } catch {
+      try {
+        void client.stream.close().catch(() => {
           // Stream may already be closed; ignore.
-        }
-      };
-      // Tell an evicted stream why it's closing: a client that just saw its
-      // stream drop reconnects, which would evict the member's next-oldest
-      // stream, and so on forever (4 tabs/devices ≈ one reconnect a second).
-      if (options.evicted) {
-        void writeWithTimeout(client, { event: 'stream.evicted', data: '{}' }).then(close, close);
-      } else {
-        close();
+        });
+      } catch {
+        // Stream may already be closed; ignore.
       }
     }
 

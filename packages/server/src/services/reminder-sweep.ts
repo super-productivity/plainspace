@@ -382,7 +382,7 @@ async function sendPush(
 // Push-service statuses that will fail the same way on every retry: 404/410
 // (endpoint gone) and 400/403 (malformed, or VAPID mismatch — e.g. after a key
 // rotation). Retrying those re-armed the reminder every tick, forever.
-const PERMANENT_PUSH_STATUSES = new Set([400, 403, 404, 410]);
+const PERMANENT_PUSH_STATUSES = new Set([403, 404, 410]);
 
 // Low-level send + endpoint hygiene, shared by reminders and assignment
 // notifications. A permanent failure drops the row; the browser re-subscribes

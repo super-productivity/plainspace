@@ -812,6 +812,26 @@ describe('PATCH /api/integration/tasks/:taskId — done toggle', () => {
     expect(row.repeat?.anchor).toBe(anchor);
   });
 
+  it('completing with an echoed (unchanged) scheduledAt still advances a recurring task', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    const pastToday = new Date(Date.now() - 6 * 60 * 60 * 1000);
+    const item = await addItem(listId, projectId, {
+      assignedTo: memberId,
+      remindAt: pastToday,
+      repeat: { freq: 'daily', interval: 1, tz: 'Europe/Berlin', anchor: pastToday.toISOString() },
+    });
+
+    const res = await patchTask(item.id, token, {
+      done: true,
+      scheduledAt: pastToday.toISOString(),
+    });
+    expect(res.status).toBe(200);
+
+    const [row] = await db.select().from(items).where(eq(items.id, item.id));
+    expect(row.checked).toBe(true);
+    expect(row.remindAt!.getTime()).toBeGreaterThan(Date.now());
+  });
+
   it('un-completing a recurring task rolls remindAt back one occurrence', async () => {
     const { projectId, listId, memberId, token } = await setupSpace();
     // The row as a completion would have left it: remind_at advanced two daily
