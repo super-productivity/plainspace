@@ -14,7 +14,7 @@ import { eq } from 'drizzle-orm';
 import { createApp } from '../app.js';
 import { db } from '../db/connection.js';
 import { loginVerifications, members, memberTokens } from '../db/schema.js';
-import { emailIndex } from '../lib/email-crypto.js';
+import { emailIndex, hashCode } from '../lib/email-crypto.js';
 import { sendSpacesList, sendVerificationCode } from '../services/email.js';
 import { addMember, authedMember, createProject } from '../../test/helpers.js';
 
@@ -123,17 +123,17 @@ describe('POST /api/auth/find-spaces — magic recovery links', () => {
         expect(requested.status).toBe(200);
       }
 
-      const [pending] = await db
-        .select()
-        .from(loginVerifications)
-        .where(eq(loginVerifications.projectId, project.id));
-      expect(pending).toBeDefined();
+      // Codes are stored hashed; take the plaintext from the stubbed send.
+      const code =
+        recoveryMethod === 'emailed links'
+          ? vi.mocked(sendSpacesList).mock.lastCall![1].find((s) => s.slug === project.slug)!.code
+          : vi.mocked(sendVerificationCode).mock.lastCall![1];
       const recovered = await app.request(
         `/api/projects/${project.slug}/auth/verify-login-code`,
         {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ email, code: pending.code }),
+          body: JSON.stringify({ email, code }),
         },
         connEnv,
       );
@@ -191,8 +191,13 @@ describe('POST /api/auth/find-spaces — magic recovery links', () => {
       .from(loginVerifications)
       .where(eq(loginVerifications.emailLookup, lookup));
     expect(new Set(rows.map((r) => r.projectId))).toEqual(new Set([a.project.id, b.project.id]));
+    await expect.poll(() => vi.mocked(sendSpacesList).mock.calls.length).toBe(1);
+    const sent = vi.mocked(sendSpacesList).mock.lastCall![1];
+    // Stored only as keyed hashes of the emailed codes, never in plaintext.
+    expect(new Set(rows.map((r) => r.codeHash))).toEqual(
+      new Set(sent.map((s) => hashCode(s.code))),
+    );
     for (const row of rows) {
-      expect(row.code).toMatch(/^\d{6}$/);
       expect(row.usedAt).toBeNull();
       expect(row.expiresAt.getTime()).toBeGreaterThan(Date.now());
     }

@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { createApp } from '../app.js';
 import { db } from '../db/connection.js';
 import { creationVerifications } from '../db/schema.js';
-import { encryptedEmailFields } from '../lib/email-crypto.js';
+import { encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
 
 const app = createApp();
 type ConnEnv = Parameters<typeof app.request>[2];
@@ -34,7 +34,7 @@ async function create(email: string, code: string): Promise<Response> {
 async function plantCode(email: string, code: string): Promise<void> {
   await db.insert(creationVerifications).values({
     ...encryptedEmailFields(email),
-    code,
+    codeHash: hashCode(code),
     expiresAt: new Date(Date.now() + 10 * 60 * 1000),
   });
 }
