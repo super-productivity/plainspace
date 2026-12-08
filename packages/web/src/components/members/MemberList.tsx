@@ -248,12 +248,7 @@ export default function MemberList(props: MemberListProps) {
             <span class={styles.onlineCount}> · {onlineCount()} online</span>
           </Show>
         </h2>
-        <button
-          type="button"
-          class={styles.closeButton}
-          onClick={() => props.onClose()}
-          aria-label="Close"
-        >
+        <Button variant="ghost" size="icon" onClick={() => props.onClose()} aria-label="Close">
           <svg
             width="18"
             height="18"
@@ -268,7 +263,7 @@ export default function MemberList(props: MemberListProps) {
             <path d="M6 6l12 12" />
             <path d="M18 6 6 18" />
           </svg>
-        </button>
+        </Button>
       </div>
 
       {/* No heading: the panel's own title already names this list. */}
