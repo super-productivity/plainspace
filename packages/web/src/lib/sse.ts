@@ -1,9 +1,8 @@
 import { getToken, getMemberId, clearIdentity } from './identity';
 import { clearPushSubscription } from './push';
 import { createSSEParser } from './sse-parser';
-import type { SSEEvent } from '@plainspace/shared';
+import { SSE_KEEPALIVE_MS, type SSEEvent } from '@plainspace/shared';
 import {
-  updateList,
   addItem,
   updateItem,
   removeItem,
@@ -44,6 +43,18 @@ let currentSlug: string | null = null;
 // mutation during the disconnect window is missed; the consumer uses this to
 // re-fetch a full project snapshot and reconcile the store.
 let onReconnect: (() => void) | null = null;
+// Fired when the stream is refused with 428: the member must re-accept updated
+// legal terms, which the consumer's own load flow gates on.
+let onTermsRequired: (() => void) | null = null;
+// Set by `stream.evicted`: the server is closing this stream because the same
+// member opened a newer one past its per-member cap. Auto-reconnecting would
+// evict that newer stream in turn (forever, across 4+ tabs/devices), so this
+// tab reconnects only once it is looked at again.
+let evicted = false;
+// The server pings every SSE_KEEPALIVE_MS. Silence well past that means a
+// half-open connection (mobile sleep, NAT timeout) that would otherwise show
+// "connected" while missing every event.
+const STALE_STREAM_MS = SSE_KEEPALIVE_MS * 2.5;
 const SCRATCHPAD_EDITOR_STALE_MS = 6_500;
 const scratchpadEditorTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
@@ -67,8 +78,16 @@ function handleScratchpadEditing(data: { memberId: string; editing: boolean }) {
   }
 }
 
+// The creator deleted the whole Space (possibly while we were offline); this
+// device's token is already dead (cascade). Drop local state and leave — home,
+// not /join, since the slug no longer resolves.
+function leaveDeletedSpace(slug: string) {
+  void clearPushSubscription(slug);
+  clearIdentity(slug);
+  window.location.assign('/');
+}
+
 const EVENT_HANDLERS: SSEEventHandlers = {
-  'list.updated': (d) => updateList(d.list),
   'item.created': (d) => addItem(d.item),
   'item.updated': (d) => updateItem(d.item),
   'item.deleted': (d) => removeItem(d.itemId),
@@ -91,13 +110,7 @@ const EVENT_HANDLERS: SSEEventHandlers = {
   },
   'project.updated': (d) => updateProject(d.project),
   'project.deleted': () => {
-    // The creator deleted the whole Space; this device's token is already dead
-    // (cascade). Drop local state and leave — home, not /join, since the slug
-    // no longer resolves.
-    if (!currentSlug) return;
-    void clearPushSubscription(currentSlug);
-    clearIdentity(currentSlug);
-    window.location.assign('/');
+    if (currentSlug) leaveDeletedSpace(currentSlug);
   },
   'scratchpad.updated': (d) => updateScratchpad(d.scratchpad),
   'scratchpad.editing': (d) => handleScratchpadEditing(d),
@@ -109,6 +122,9 @@ const EVENT_HANDLERS: SSEEventHandlers = {
   'poll.vote': (d) => setPollVote(d.panelId, d.memberId, d.optionId),
   'timeslot.response': (d) => setTimeSlotResponse(d.panelId, d.memberId, d.slotId, d.available),
   presence: (d) => setPresence(d.online),
+  'stream.evicted': () => {
+    evicted = true;
+  },
   activity: (d) => addActivity(d.entry),
 };
 
@@ -133,7 +149,13 @@ function dispatchSSEEvent(eventName: string, data: string) {
   }
 }
 
-class UnauthorizedError extends Error {}
+// A refusal no retry can fix: 401 (token dead), 404 (Space deleted) or 428
+// (updated legal terms await acceptance).
+class FatalStatusError extends Error {
+  constructor(readonly status: number) {
+    super(`SSE refused with ${status}`);
+  }
+}
 
 async function readEventStream(slug: string, token: string, controller: AbortController) {
   const res = await fetch(`/api/projects/${slug}/events`, {
@@ -141,8 +163,8 @@ async function readEventStream(slug: string, token: string, controller: AbortCon
     signal: controller.signal,
   });
 
-  if (res.status === 401) {
-    throw new UnauthorizedError('SSE unauthorized');
+  if (res.status === 401 || res.status === 404 || res.status === 428) {
+    throw new FatalStatusError(res.status);
   }
 
   if (!res.ok || !res.body) {
@@ -161,21 +183,38 @@ async function readEventStream(slug: string, token: string, controller: AbortCon
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
   const parser = createSSEParser();
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
+  const armWatchdog = () => {
+    clearTimeout(watchdog);
+    // Leaves streamAbort pointing at this controller, so openStream's catch
+    // reconnects instead of reading this as an intentional teardown.
+    watchdog = setTimeout(() => controller.abort(), STALE_STREAM_MS);
+  };
 
   try {
+    armWatchdog();
     while (true) {
       const { value, done } = await reader.read();
+      armWatchdog();
       const chunk = decoder.decode(value, { stream: !done });
       for (const ev of parser.feed(chunk)) dispatchSSEEvent(ev.event, ev.data);
       if (done) break;
     }
   } finally {
+    clearTimeout(watchdog);
     reader.releaseLock();
   }
 
-  if (!controller.signal.aborted) {
-    throw new Error('SSE stream closed');
-  }
+  throw new Error('SSE stream closed');
+}
+
+// Reconnect an evicted stream once its tab is visible again. Counted as a
+// reconnect so the onReconnect resync heals what the idle gap missed.
+function resumeAfterEviction() {
+  if (document.visibilityState !== 'visible' || !currentSlug) return;
+  document.removeEventListener('visibilitychange', resumeAfterEviction);
+  reconnectAttempts++;
+  openStream(currentSlug);
 }
 
 function scheduleReconnect(slug: string) {
@@ -216,21 +255,39 @@ function openStream(slug: string): void {
   streamAbort?.abort();
   const controller = new AbortController();
   streamAbort = controller;
+  evicted = false;
 
   readEventStream(slug, token, controller).catch((err) => {
-    if (controller.signal.aborted) return;
-    if (err instanceof UnauthorizedError) {
-      handleUnauthorized(slug);
+    // Replaced or torn down on purpose (the stale-stream watchdog aborts
+    // without replacing, so it falls through to a reconnect).
+    if (streamAbort !== controller) return;
+    if (err instanceof FatalStatusError) {
+      if (err.status === 401) handleUnauthorized(slug);
+      else if (err.status === 404) leaveDeletedSpace(slug);
+      else {
+        setConnected(false);
+        onTermsRequired?.();
+      }
+      return;
+    }
+    if (evicted) {
+      setConnected(false);
+      document.addEventListener('visibilitychange', resumeAfterEviction);
       return;
     }
     scheduleReconnect(slug);
   });
 }
 
-export function connectSSE(slug: string, onReconnectResync?: () => void): void {
+export function connectSSE(
+  slug: string,
+  onReconnectResync?: () => void,
+  onTermsRequiredCallback?: () => void,
+): void {
   disconnectSSE();
   currentSlug = slug;
   onReconnect = onReconnectResync ?? null;
+  onTermsRequired = onTermsRequiredCallback ?? null;
   openStream(slug);
 }
 
@@ -241,10 +298,13 @@ export function disconnectSSE(): void {
     clearTimeout(reconnectTimeout);
     reconnectTimeout = null;
   }
+  document.removeEventListener('visibilitychange', resumeAfterEviction);
   scratchpadEditorTimers.forEach((timer) => clearTimeout(timer));
   scratchpadEditorTimers.clear();
   reconnectAttempts = 0;
+  evicted = false;
   currentSlug = null;
   onReconnect = null;
+  onTermsRequired = null;
   setConnected(false);
 }

@@ -2,6 +2,7 @@ import { createEffect, createSignal, Match, Show, Switch, untrack } from 'solid-
 import type { Member } from '@plainspace/shared';
 import { api, ApiError } from '../../lib/api';
 import {
+  getMemberId,
   getPlainspaceEmail,
   getProofToken,
   saveIdentity,
@@ -54,12 +55,15 @@ export default function EmailVerify(props: EmailVerifyProps) {
 
     try {
       const res = await api.connectVerified(props.slug, { proofToken: token });
+      const merged = res.member.id !== getMemberId(props.slug);
+      // Our old token was just revoked; the SSE reconnect and later requests
+      // read the fresh one from storage.
+      saveIdentity(props.slug, res.token, res.member.id);
       savePlainspaceEmail(quickEmail());
       saveVerifiedWitnessSlug(props.slug);
-      if (res.token) {
+      if (merged) {
         // Collision merge: this browser becomes the canonical member. Reload so
         // the Space reconnects (SSE, presence) under the merged member id.
-        saveIdentity(props.slug, res.token, res.member.id);
         window.location.reload();
         return;
       }
@@ -109,7 +113,10 @@ export default function EmailVerify(props: EmailVerifyProps) {
     setError('');
 
     try {
-      const { member } = await api.verifyCode(props.slug, { code: code() });
+      const { member, token } = await api.verifyCode(props.slug, { code: code() });
+      // Our old token was just revoked; the SSE reconnect and later requests
+      // read the fresh one from storage.
+      saveIdentity(props.slug, token, member.id);
       savePlainspaceEmail(email());
       saveVerifiedWitnessSlug(props.slug);
       props.onVerified(member);

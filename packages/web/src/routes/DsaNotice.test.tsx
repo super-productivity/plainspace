@@ -70,4 +70,21 @@ describe('DsaNotice', () => {
     await waitFor(() => expect(screen.getByRole('alert')).toBeTruthy());
     expect(screen.getByRole('alert').textContent).toBe('Could not submit your notice');
   });
+
+  it('drops contact details typed before switching to an anonymous CSAM report', async () => {
+    api.submitDsaNotice.mockResolvedValue({ noticeId: 'notice-123' });
+    render(() => <DsaNotice />);
+    fillRequiredFields();
+    fireEvent.input(screen.getByLabelText('Your name (optional)'), { target: { value: 'Jo' } });
+    fireEvent.change(screen.getByLabelText('Category'), {
+      target: { value: 'csam' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Submit notice' }));
+
+    await waitFor(() => expect(api.submitDsaNotice).toHaveBeenCalledOnce());
+    const payload = api.submitDsaNotice.mock.calls[0][0];
+    expect(payload).not.toHaveProperty('submitterName');
+    expect(payload).not.toHaveProperty('submitterEmail');
+  });
 });

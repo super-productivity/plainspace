@@ -1,5 +1,5 @@
 import { createMemo, createSignal, Show, onCleanup, untrack } from 'solid-js';
-import type { Scratchpad, Member } from '@plainspace/shared';
+import { MAX_SCRATCHPAD_CONTENT_LENGTH, type Scratchpad, type Member } from '@plainspace/shared';
 import { api } from '../../lib/api';
 import { addToast } from '../../lib/toast';
 import { CollapseBody, CollapseToggle, createCollapsed } from '../ui';
@@ -58,6 +58,9 @@ export default function ScratchpadCard(props: ScratchpadCardProps) {
 
   function startEdit() {
     setContent(props.pad.content);
+    // Only typing marks the draft dirty, so blurring an untouched draft can't
+    // save its seed over text a collaborator saved meanwhile.
+    dirtyContent = undefined;
     setEditing(true);
     startEditingSignal();
     requestAnimationFrame(() => {
@@ -142,7 +145,7 @@ export default function ScratchpadCard(props: ScratchpadCardProps) {
       saveTimeout = undefined;
     }
     const currentContent = content();
-    if (currentContent !== props.pad.content) {
+    if (dirtyContent !== undefined && currentContent !== props.pad.content) {
       dirtyContent = currentContent;
       void saveContent(currentContent);
     } else {
@@ -197,6 +200,7 @@ export default function ScratchpadCard(props: ScratchpadCardProps) {
               value={content()}
               onInput={(e) => handleInput(e.currentTarget.value)}
               onBlur={handleBlur}
+              maxLength={MAX_SCRATCHPAD_CONTENT_LENGTH}
               placeholder="Type your notes here..."
               data-testid="scratchpad-textarea"
             />

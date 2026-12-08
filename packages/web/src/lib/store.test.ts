@@ -279,14 +279,13 @@ describe('activity feed dedupe and ordering', () => {
     expect(state.activity.map((e) => e.id)).toEqual(['a2', 'a1']);
   });
 
-  it('setActivity keeps the existing entry on an id collision (prev wins)', () => {
-    // Asymmetry worth pinning: setActivity is a union where the already-loaded
-    // copy wins, unlike addActivity which replaces on id match. A re-fetched
-    // page therefore does NOT clobber an entry already in the feed.
+  it('setActivity lets the freshly fetched entry win on an id collision', () => {
+    // A reconnect resync re-fetches the page; a server-coalesced entry's bumped
+    // meta must replace the stale copy, same as addActivity does.
     setActivity([activity('a1', '2026-01-01T10:00:00.000Z', { meta: { v: 1 } })]);
     setActivity([activity('a1', '2026-01-01T10:00:00.000Z', { meta: { v: 2 } })]);
     expect(state.activity).toHaveLength(1);
-    expect(state.activity[0].meta).toEqual({ v: 1 });
+    expect(state.activity[0].meta).toEqual({ v: 2 });
   });
 });
 
@@ -366,6 +365,24 @@ describe('setProjectData / resetState', () => {
 
     expect(state.items[0]).toBe(existing);
     expect(state.items[0].text).toBe('fresh from resync');
+  });
+
+  it('reconciles members and panels by id so a resync does not remount their cards', () => {
+    const panel = { id: 'p1', type: 'checklist', title: 'Packing', listId: 'l2' } as never;
+    setProjectData({ ...data, panels: [panel] });
+    const existingMember = state.members[0];
+    const existingPanel = state.panels[0];
+
+    setProjectData({
+      ...data,
+      members: [member('m1', { displayName: 'Renamed' })],
+      panels: [{ ...(panel as object), title: 'Camping' } as never],
+    });
+
+    expect(state.members[0]).toBe(existingMember);
+    expect(state.members[0].displayName).toBe('Renamed');
+    expect(state.panels[0]).toBe(existingPanel);
+    expect(state.panels[0]).toMatchObject({ title: 'Camping' });
   });
 
   it('resetState returns to the empty loading state', () => {

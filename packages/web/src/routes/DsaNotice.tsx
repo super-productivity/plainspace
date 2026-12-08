@@ -27,9 +27,9 @@ export default function DsaNotice() {
   const [error, setError] = createSignal('');
 
   // Art. 16(2)(c): the CSAM path may be submitted anonymously. We hide the
-  // contact fields when csam is selected; submitterEmail then becomes optional.
+  // contact fields when csam is selected, and don't send what was typed into
+  // them before switching.
   const isCsam = createMemo(() => category() === 'csam');
-  const emailRequired = createMemo(() => !isCsam());
 
   async function handleSubmit(e: Event) {
     e.preventDefault();
@@ -48,10 +48,12 @@ export default function DsaNotice() {
         contentLocation: contentLocation().trim(),
         category: category(),
         reason: reason().trim(),
-        ...(submitterName().trim() ? { submitterName: submitterName().trim() } : {}),
-        ...(submitterEmail().trim() && !isCsam()
-          ? { submitterEmail: submitterEmail().trim() }
-          : {}),
+        ...(isCsam()
+          ? {}
+          : {
+              ...(submitterName().trim() ? { submitterName: submitterName().trim() } : {}),
+              submitterEmail: submitterEmail().trim(),
+            }),
         goodFaithConfirmed: true,
       });
       setSubmittedId(res.noticeId);
@@ -165,7 +167,7 @@ export default function DsaNotice() {
             type="email"
             autocomplete="email"
             maxLength={255}
-            required={emailRequired()}
+            required
             value={submitterEmail()}
             onInput={(e) => setSubmitterEmail(e.currentTarget.value)}
           />

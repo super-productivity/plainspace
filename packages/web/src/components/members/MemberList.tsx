@@ -11,6 +11,7 @@ import {
   type KnownSpace,
 } from '../../lib/identity';
 import { clearPushSubscription } from '../../lib/push';
+import { disconnectSSE } from '../../lib/sse';
 import { updateMember } from '../../lib/store';
 import { addToast } from '../../lib/toast';
 import MemberChip from './MemberChip';
@@ -171,6 +172,9 @@ export default function MemberList(props: MemberListProps) {
   }
 
   function clearLocalSession() {
+    // Stop the stream before the token goes: the server closes it on leave, and
+    // a reconnect racing this cleanup would 401 into the sign-in page.
+    disconnectSSE();
     clearIdentity(props.slug);
     // Drop the device-wide saved email only once no Spaces remain, so the next
     // person on a shared browser isn't left with the prior user's email
@@ -182,16 +186,17 @@ export default function MemberList(props: MemberListProps) {
   // Drop this device's session for the current Space and return home. Shared by
   // the leave and delete-Space flows: in both, our member row + token are
   // already gone server-side, so we clear the local mirror to match.
-  async function leaveSpaceLocally() {
-    // The server-side subscription row was already cascade-deleted; the
-    // browser-side unsubscribe rules live in clearPushSubscription.
-    await clearPushSubscription(props.slug);
+  function leaveSpaceLocally() {
+    // Not awaited: it reads the token up front, and its push-service call can
+    // be slow. The browser-side unsubscribe rules live in clearPushSubscription.
+    void clearPushSubscription(props.slug);
     clearLocalSession();
   }
 
   async function handleSignOut() {
     try {
-      // Unsubscribe before revocation while this request can still authenticate.
+      // Awaited: its server-side delete must land while the token still
+      // authenticates, i.e. before the revocation below.
       await clearPushSubscription(props.slug);
       await api.logoutSession(props.slug);
       clearLocalSession();
@@ -204,7 +209,7 @@ export default function MemberList(props: MemberListProps) {
     setConfirmingLeave(false);
     try {
       await api.deleteSelf(props.slug);
-      await leaveSpaceLocally();
+      leaveSpaceLocally();
     } catch {
       addToast('Could not leave the Space. Please try again.');
     }
@@ -214,7 +219,7 @@ export default function MemberList(props: MemberListProps) {
     setConfirmingDelete(false);
     try {
       await api.deleteSpace(props.slug);
-      await leaveSpaceLocally();
+      leaveSpaceLocally();
     } catch {
       addToast('Could not delete the Space. Please try again.');
     }

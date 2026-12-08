@@ -1,4 +1,5 @@
-import { Show, createSignal, onCleanup } from 'solid-js';
+import { Show, createSignal, createUniqueId, onCleanup } from 'solid-js';
+import { MAX_ITEM_TEXT_LENGTH } from '@plainspace/shared';
 import { api } from '../../lib/api';
 import { addItem } from '../../lib/store';
 import styles from './AddItem.module.css';
@@ -20,7 +21,8 @@ export default function AddItem(props: AddItemProps) {
   const [error, setError] = createSignal('');
   let inputRef: HTMLInputElement | undefined;
   let spinnerTimer: ReturnType<typeof setTimeout> | undefined;
-  const errorId = 'add-item-error';
+  // Unique per instance: every checklist card renders its own AddItem.
+  const errorId = createUniqueId();
 
   onCleanup(() => clearTimeout(spinnerTimer));
 
@@ -87,7 +89,7 @@ export default function AddItem(props: AddItemProps) {
           onInput={(e) => handleInput(e.currentTarget.value)}
           onKeyDown={handleKeyDown}
           placeholder={props.placeholder ?? 'Add an item…'}
-          maxLength={500}
+          maxLength={MAX_ITEM_TEXT_LENGTH}
           aria-invalid={error() ? 'true' : undefined}
           aria-describedby={error() ? errorId : undefined}
           data-testid="add-item-input"

@@ -10,7 +10,6 @@ import type {
   ErrorResponse,
   Item,
   JoinProjectResponse,
-  List,
   Member,
   MySpacesResponse,
   NudgeResponse,
@@ -52,15 +51,12 @@ export interface MemberResponse {
   member: Member;
 }
 
-// connect-verified either just verifies the caller's email (member only) or, on
-// a collision, merges into the canonical member (member + a rotated token).
-export interface ConnectVerifiedResponse {
+// Verifying an email revokes every earlier session of that member (session
+// fixation), so verify / connect-verified hand the caller a fresh token. On a
+// connect-verified collision `member` is the canonical member merged into.
+export interface VerifiedMemberResponse {
   member: Member;
-  token?: string;
-}
-
-export interface ListResponse {
-  list: List;
+  token: string;
 }
 
 export interface ItemWithActivityResponse {
@@ -232,18 +228,6 @@ export const api = {
     return res.blob();
   },
 
-  // List (single per project)
-  updateList: (
-    slug: string,
-    listId: string,
-    data: { columns?: Array<{ id: string; name: string }> | null },
-  ) =>
-    request<ListResponse>(
-      `/projects/${slug}/lists/${listId}`,
-      { method: 'PATCH', body: JSON.stringify(data) },
-      slug,
-    ),
-
   // Items. `listId` targets a checklist panel's list; omit it for the hero list.
   createItem: (slug: string, data: { text: string; listId?: string }) =>
     request<ItemWithActivityResponse>(
@@ -388,6 +372,15 @@ export const api = {
       slug,
     ),
 
+  // Token passed explicitly (not read via `slug`): sign-out paths clear the
+  // identity without waiting for this best-effort call.
+  deletePushSubscription: (slug: string, endpoint: string, token: string) =>
+    request<void>(`/projects/${slug}/push/subscription`, {
+      method: 'DELETE',
+      body: JSON.stringify({ endpoint }),
+      headers: { Authorization: `Bearer ${token}` },
+    }),
+
   // Auth & Verification
   requestVerification: (slug: string, data: { email: string }) =>
     request<RequestVerificationResponse>(
@@ -397,7 +390,7 @@ export const api = {
     ),
 
   verifyCode: (slug: string, data: { code: string }) =>
-    request<MemberResponse>(
+    request<VerifiedMemberResponse>(
       `/projects/${slug}/auth/verify`,
       { method: 'POST', body: JSON.stringify(data) },
       slug,
@@ -416,7 +409,7 @@ export const api = {
   // Connect the caller's email to this Space using a proof token (a member token
   // from another verified Space) instead of an emailed code.
   connectVerified: (slug: string, data: { proofToken: string }) =>
-    request<ConnectVerifiedResponse>(
+    request<VerifiedMemberResponse>(
       `/projects/${slug}/auth/connect-verified`,
       { method: 'POST', body: JSON.stringify(data) },
       slug,

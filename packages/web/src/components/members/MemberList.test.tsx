@@ -33,6 +33,7 @@ vi.mock('../../lib/identity', () => ({
   listKnownSpaces: () => [],
 }));
 vi.mock('../../lib/push', () => ({ clearPushSubscription: vi.fn() }));
+vi.mock('../../lib/sse', () => ({ disconnectSSE: vi.fn() }));
 vi.mock('../../lib/store', () => ({ updateMember: vi.fn() }));
 vi.mock('../../lib/toast', () => ({ addToast: vi.fn() }));
 vi.mock('./MemberChip', () => ({
@@ -52,6 +53,9 @@ vi.mock('./SpaceDetailsControl', () => ({
 
 import MemberList from './MemberList';
 import { updateMember } from '../../lib/store';
+import { clearIdentity } from '../../lib/identity';
+import { clearPushSubscription } from '../../lib/push';
+import { disconnectSSE } from '../../lib/sse';
 
 const project = {
   id: 'project-1',
@@ -210,5 +214,41 @@ describe('MemberList progressive disclosure', () => {
     await waitFor(() => expect(toggle.checked).toBe(true));
     expect(toggle.disabled).toBe(false);
     expect(updateMember).not.toHaveBeenCalled();
+  });
+});
+
+describe('MemberList leaving', () => {
+  it('stops the stream and clears the identity without waiting for push cleanup', async () => {
+    api.deleteSelf.mockResolvedValue(undefined);
+    // A push-service call that never settles must not hold the token in place
+    // while the server-closed stream reconnects into a 401.
+    vi.mocked(clearPushSubscription).mockReturnValue(new Promise(() => {}));
+    renderPanel();
+
+    fireEvent.click(screen.getByTestId('account-toggle-button'));
+    fireEvent.click(screen.getByTestId('leave-space-button'));
+    fireEvent.click(screen.getByTestId('confirm-dialog-confirm'));
+
+    await waitFor(() => expect(clearIdentity).toHaveBeenCalledWith('weekend'));
+    expect(disconnectSSE).toHaveBeenCalled();
+    // Started first, so it captures the token before the identity is cleared.
+    expect(vi.mocked(clearPushSubscription).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(clearIdentity).mock.invocationCallOrder[0],
+    );
+  });
+
+  it('deletes the push subscription before revoking the session on sign-out', async () => {
+    vi.mocked(clearPushSubscription).mockResolvedValue(undefined);
+    api.logoutSession.mockResolvedValue(undefined);
+    renderPanel();
+
+    fireEvent.click(screen.getByTestId('account-toggle-button'));
+    fireEvent.click(screen.getByTestId('sign-out-button'));
+
+    await waitFor(() => expect(clearIdentity).toHaveBeenCalledWith('weekend'));
+    expect(vi.mocked(clearPushSubscription).mock.invocationCallOrder[0]).toBeLessThan(
+      api.logoutSession.mock.invocationCallOrder[0],
+    );
+    expect(disconnectSSE).toHaveBeenCalled();
   });
 });

@@ -1,6 +1,13 @@
 import { Show, createEffect, createMemo, createSignal, on, onCleanup, onMount } from 'solid-js';
-import type { Item, Member, Attachment, RepeatRule } from '@plainspace/shared';
+import {
+  MAX_ITEM_TEXT_LENGTH,
+  type Item,
+  type Member,
+  type Attachment,
+  type RepeatRule,
+} from '@plainspace/shared';
 import { api, type ItemWithActivityResponse } from '../../lib/api';
+import { now } from '../../lib/clock';
 import { addActivity, updateItem } from '../../lib/store';
 import { addToast } from '../../lib/toast';
 import { ensurePushSubscription } from '../../lib/push';
@@ -85,7 +92,7 @@ export default function ListItem(props: ListItemProps) {
   const isOverdue = () =>
     !props.item.checked &&
     props.item.remindAt != null &&
-    new Date(props.item.remindAt).getTime() < Date.now();
+    new Date(props.item.remindAt).getTime() < now();
   const reminderState = (): ReminderState => {
     if (!props.item.remindAt) return 'empty';
     if (isResting()) return 'resting';
@@ -296,19 +303,30 @@ export default function ListItem(props: ListItemProps) {
     applyResult(result);
   }
 
+  // The text the draft was seeded with: a save only happens if the user changed
+  // it, so blurring an untouched draft can't revert a collaborator's edit.
+  let editSeed = '';
+  // Guards the blur browsers fire as the textarea unmounts after Enter/Escape,
+  // so a cancelled draft isn't saved and a committed one isn't sent twice.
+  let editSettled = true;
+
   function startEdit() {
-    setEditText(props.item.text);
+    editSeed = props.item.text;
+    editSettled = false;
+    setEditText(editSeed);
     setEditing(true);
     // Focus after render
     requestAnimationFrame(() => inputRef?.focus());
   }
 
   async function commitEdit() {
+    if (editSettled) return;
+    editSettled = true;
     // Items are single-line: fold pasted line breaks into spaces.
     const trimmed = editText()
       .replace(/\s*\n\s*/g, ' ')
       .trim();
-    if (trimmed && trimmed !== props.item.text) {
+    if (trimmed && trimmed !== editSeed) {
       const result = await api
         .updateItem(props.slug, props.item.id, { text: trimmed })
         .catch(() => void addToast('Could not save the edit. Please try again.'));
@@ -322,6 +340,7 @@ export default function ListItem(props: ListItemProps) {
       e.preventDefault();
       commitEdit();
     } else if (e.key === 'Escape') {
+      editSettled = true;
       setEditing(false);
     }
   }
@@ -400,7 +419,7 @@ export default function ListItem(props: ListItemProps) {
           onInput={(e) => setEditText(e.currentTarget.value)}
           onKeyDown={handleEditKeyDown}
           onBlur={commitEdit}
-          maxLength={500}
+          maxLength={MAX_ITEM_TEXT_LENGTH}
           aria-label={`Edit item: ${props.item.text}`}
           data-testid="item-edit-input"
         />

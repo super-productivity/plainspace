@@ -106,11 +106,7 @@
   background: transparent;
   border-top: 1px solid var(--color-border);
   /* No border-bottom here: each .item carries its own, so the last row's
-     border is the list's closing line. Avoids depending on
-     .item:last-child, which is unreliable when a row is wrapped for the
-     enter/leave animation (the wrapped .item is the sole child of its
-     .enter/.leave wrapper, so :last-child mis-resolves; display:contents
-     removes the box but not DOM parentage). */
+     border is the list's closing line. */
 }
 
 /* While a row is being dragged, every open section grows into a generous,

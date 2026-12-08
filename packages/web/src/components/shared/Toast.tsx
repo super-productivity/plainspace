@@ -1,4 +1,5 @@
-import { Show, createSignal, onCleanup } from 'solid-js';
+import { For, Show, createSignal, onCleanup } from 'solid-js';
+import { dismissToast, toasts } from '../../lib/toast';
 import styles from './Toast.module.css';
 
 interface ToastProps {
@@ -84,6 +85,31 @@ export default function Toast(props: ToastProps) {
         style={{ 'animation-duration': `${durationMs}ms` }}
         aria-hidden="true"
       />
+    </div>
+  );
+}
+
+// Renders the `addToast` queue. Mounted once in the app root so toasts work on
+// every route, not just inside a Space.
+export function ToastHost() {
+  return (
+    // The live region is this always-mounted host, not the individual toasts:
+    // a region inserted in the same tick as its content is unreliably announced
+    // (VoiceOver in particular). Toasts are the only channel for some failures,
+    // so they have to be dependable. aria-atomic is explicit because
+    // role="status" implies true, which would re-read every visible toast each
+    // time one is added.
+    <div class={styles.host} role="status" aria-atomic="false">
+      <For each={toasts()}>
+        {(toast) => (
+          <Toast
+            message={toast.message}
+            action={toast.action}
+            actionLabel={toast.actionLabel}
+            onDismiss={() => dismissToast(toast.id)}
+          />
+        )}
+      </For>
     </div>
   );
 }

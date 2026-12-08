@@ -1,8 +1,10 @@
-import { createEffect, onCleanup, Show, For, createSignal, createMemo, untrack } from 'solid-js';
+import { createEffect, onCleanup, Show, createSignal, createMemo, untrack } from 'solid-js';
 import { A, useParams, useNavigate } from '@solidjs/router';
 import { api, ApiError } from '../lib/api';
 import { useDocumentTitle } from '../lib/document-title';
 import {
+  getMemberId,
+  getPlainspaceEmail,
   hasIdentity,
   savePlainspaceEmail,
   saveVerifiedWitnessSlug,
@@ -16,7 +18,7 @@ import {
 import { createMemberId } from '../lib/member-identity';
 import { byPosition } from '../lib/reorder';
 import { connectSSE, disconnectSSE, handleUnauthorized } from '../lib/sse';
-import { toasts, addToast, dismissToast } from '../lib/toast';
+import { deleteItemWithUndo } from '../lib/delete-item';
 import {
   state,
   setProjectData,
@@ -26,9 +28,6 @@ import {
   setActivityHasMore,
   resetState,
   updateMember,
-  removeItem,
-  restoreItem,
-  addActivity,
 } from '../lib/store';
 import Shell from '../components/layout/Shell';
 import Header from '../components/layout/Header';
@@ -38,7 +37,6 @@ import ListCard from '../components/lists/ListCard';
 import ScratchpadCard from '../components/scratchpads/ScratchpadCard';
 import PanelColumn from '../components/panels/PanelColumn';
 import ActivityFeed from '../components/activity/ActivityFeed';
-import Toast from '../components/shared/Toast';
 import { Banner, Button, Dialog } from '../components/ui';
 import styles from './Project.module.css';
 
@@ -132,7 +130,13 @@ export default function Project() {
       // next event touching that entity (a clobbered DELETION stays stale
       // until the next reconnect resync — accepted, same trade
       // resyncProjectSession makes).
-      connectSSE(slug, () => void resyncProjectSession(slug));
+      // A 428 on the stream means updated terms landed mid-session: rerun the
+      // load, whose terms-status check raises the gate.
+      connectSSE(
+        slug,
+        () => void resyncProjectSession(slug),
+        () => setLoadAttempt((attempt) => attempt + 1),
+      );
     }
 
     const data = await api.getProject(slug, signal);
@@ -241,7 +245,8 @@ export default function Project() {
           </p>
         </Show>
         <div class={styles.termsActions}>
-          <Button variant="ghost" onClick={() => navigate('/')}>
+          {/* Not '/': Home would bounce straight back to this last-open Space. */}
+          <Button variant="ghost" onClick={() => navigate('/spaces')}>
             Leave for now
           </Button>
           <Button onClick={handleAcceptTerms} disabled={acceptingTerms()}>
@@ -281,11 +286,14 @@ export default function Project() {
     // /{slug}#claim=<token>.<memberId>. The token rides in the URL fragment
     // (not the query) so it never reaches the server's access logs and is
     // never sent as a Referer. Persist the identity and strip the fragment.
+    // Only into an empty slot (or the same member's): a crafted link must not
+    // silently swap this device's identity for someone else's.
     const claim = parseClaim(window.location.hash);
     if (claim) {
       const url = new URL(window.location.href);
       window.history.replaceState(null, '', url.pathname + url.search);
-      saveIdentity(slug, claim.token, claim.memberId);
+      const existing = getMemberId(slug);
+      if (!existing || existing === claim.memberId) saveIdentity(slug, claim.token, claim.memberId);
     }
 
     // "Open your Spaces by email" magic recovery link: /{slug}#login=<code>.<email>.
@@ -302,16 +310,22 @@ export default function Project() {
     (async () => {
       try {
         // One emailed link signs the owner in here and in every other Space
-        // sharing the verified email (verify-login-code rotates them all). On
-        // an expired/used/invalid code, fall through to the normal recover path.
+        // sharing the verified email (verify-login-code issues a new session
+        // for each). On an expired/used/invalid code, fall through to the
+        // normal recover path.
         if (loginLink) {
           try {
             const res = await api.verifyLoginCode(slug, loginLink);
             if (controller.signal.aborted) return;
-            savePlainspaceEmail(loginLink.email);
             saveIdentity(slug, res.token, res.member.id);
             for (const s of res.otherSpaces) saveIdentity(s.slug, s.token, s.memberId, s.name);
-            saveVerifiedWitnessSlug(slug);
+            // Don't repoint a device account saved for a different email (and
+            // its proof-token witness) at whoever's link was opened here.
+            const savedEmail = getPlainspaceEmail();
+            if (!savedEmail || savedEmail.toLowerCase() === loginLink.email.toLowerCase()) {
+              savePlainspaceEmail(loginLink.email);
+              saveVerifiedWitnessSlug(slug);
+            }
             if (window.BroadcastChannel) {
               const channel = new BroadcastChannel(SIGN_IN_CHANNEL);
               channel.postMessage({
@@ -397,32 +411,6 @@ export default function Project() {
   const sortedItems = createMemo(() =>
     state.items.filter((i) => i.listId === state.list?.id).sort(byPosition),
   );
-
-  async function handleDeleteItem(itemId: string) {
-    const item = state.items.find((i) => i.id === itemId);
-    if (!item) return false;
-    try {
-      await api.deleteItem(params.slug, itemId);
-      // Apply the confirmed result directly instead of waiting for the SSE
-      // echo — during a reconnect window the echo can be seconds away (or
-      // missed entirely until resync). Idempotent with the echo.
-      removeItem(itemId);
-      addToast(
-        `"${item.text}" deleted`,
-        async () => {
-          const restored = await api.restoreItem(params.slug, itemId);
-          restoreItem(restored.item);
-          if (restored.activity) addActivity(restored.activity);
-        },
-        'Undo',
-      );
-      return true;
-    } catch {
-      // SSE will resync if the delete actually went through.
-      addToast('Could not delete the item. Please try again.');
-      return false;
-    }
-  }
 
   return (
     <Show when={!state.loading} fallback={<main class={styles.statePage}>{renderLoading()}</main>}>
@@ -531,7 +519,7 @@ export default function Project() {
                     attachments={state.attachments}
                     slug={params.slug}
                     myId={myId() ?? ''}
-                    onDeleteItem={handleDeleteItem}
+                    onDeleteItem={(itemId) => deleteItemWithUndo(params.slug, itemId)}
                   />
                 </Show>
               </div>
@@ -566,25 +554,6 @@ export default function Project() {
                 </div>
               </Show>
             </main>
-
-            {/* The live region is this always-mounted host, not the individual
-                toasts: a region inserted in the same tick as its content is
-                unreliably announced (VoiceOver in particular). Toasts are the
-                only channel for some failures, so they have to be dependable.
-                aria-atomic is explicit because role="status" implies true, which
-                would re-read every visible toast each time one is added. */}
-            <div class={styles.toasts} role="status" aria-atomic="false">
-              <For each={toasts()}>
-                {(toast) => (
-                  <Toast
-                    message={toast.message}
-                    action={toast.action}
-                    actionLabel={toast.actionLabel}
-                    onDismiss={() => dismissToast(toast.id)}
-                  />
-                )}
-              </For>
-            </div>
 
             <MobileQuickActions />
           </Shell>
