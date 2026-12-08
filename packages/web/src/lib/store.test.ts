@@ -44,6 +44,7 @@ function item(id: string, over: Partial<Item> = {}): Item {
     createdBy: null,
     remindAt: null,
     createdAt: '2026-01-01T00:00:00.000Z',
+    updatedAt: '2026-01-01T00:00:00.000Z',
     repeat: null,
     ...over,
   };
@@ -149,6 +150,16 @@ describe('item mutations', () => {
 
     updateItem(item('ghost', { text: 'nope' }));
     expect(state.items).toHaveLength(1);
+  });
+
+  it('updateItem drops a snapshot older than the one it holds (late PATCH response)', () => {
+    addItem(item('i1', { checked: false, updatedAt: '2026-01-01T00:00:01.000Z' }));
+    // The SSE echo of the second toggle lands first...
+    updateItem(item('i1', { checked: true, updatedAt: '2026-01-01T00:00:03.000Z' }));
+    // ...then the first toggle's PATCH response arrives late.
+    updateItem(item('i1', { checked: false, updatedAt: '2026-01-01T00:00:02.000Z' }));
+    expect(state.items[0].checked).toBe(true);
+    expect(state.items[0].updatedAt).toBe('2026-01-01T00:00:03.000Z');
   });
 
   it('removeItem drops only the matching item', () => {

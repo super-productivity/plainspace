@@ -98,6 +98,7 @@ const demoItems: Item[] = [
     position: 1000,
     createdBy: 'm1',
     createdAt: NOW,
+    updatedAt: NOW,
     remindAt: null,
     repeat: null,
   },
@@ -113,6 +114,7 @@ const demoItems: Item[] = [
     position: 2000,
     createdBy: 'm2',
     createdAt: NOW,
+    updatedAt: NOW,
     remindAt: null,
     repeat: null,
   },
@@ -129,6 +131,7 @@ const demoItems: Item[] = [
     position: 2500,
     createdBy: 'm1',
     createdAt: NOW,
+    updatedAt: NOW,
     remindAt: new Date(Date.now() + 5 * 60 * 60 * 1000).toISOString(),
     repeat: null,
   },
@@ -146,6 +149,7 @@ const demoItems: Item[] = [
     position: 2600,
     createdBy: 'm1',
     createdAt: NOW,
+    updatedAt: NOW,
     remindAt: new Date(Date.now() - 26 * 60 * 60 * 1000).toISOString(),
     repeat: null,
   },
@@ -163,6 +167,7 @@ const demoItems: Item[] = [
     position: 2750,
     createdBy: 'm1',
     createdAt: NOW,
+    updatedAt: NOW,
     remindAt: new Date(Date.now() + 20 * 60 * 60 * 1000).toISOString(),
     repeat: {
       freq: 'weekly',
@@ -185,6 +190,7 @@ const demoItems: Item[] = [
     position: 3000,
     createdBy: 'm1',
     createdAt: NOW,
+    updatedAt: NOW,
     // Recurring reminder: the badge icon gains the arrowhead ring. The sweep
     // re-arms remindAt, so the badge persists on checked rows too.
     remindAt: new Date(Date.now() + 36 * 60 * 60 * 1000).toISOString(),
@@ -210,6 +216,7 @@ const demoItems: Item[] = [
     position: 4000,
     createdBy: 'm1',
     createdAt: NOW,
+    updatedAt: NOW,
     remindAt: new Date(Date.now() - 3 * 60 * 60 * 1000).toISOString(),
     repeat: {
       freq: 'daily',
@@ -370,6 +377,7 @@ const demoChecklistItems: Item[] = [
     position: 1000,
     createdBy: 'm1',
     createdAt: NOW,
+    updatedAt: NOW,
     remindAt: null,
     repeat: null,
   },
@@ -385,6 +393,7 @@ const demoChecklistItems: Item[] = [
     position: 2000,
     createdBy: 'm1',
     createdAt: NOW,
+    updatedAt: NOW,
     remindAt: null,
     repeat: null,
   },
@@ -400,6 +409,7 @@ const demoChecklistItems: Item[] = [
     position: 3000,
     createdBy: 'm1',
     createdAt: NOW,
+    updatedAt: NOW,
     remindAt: null,
     repeat: null,
   },
@@ -716,6 +726,10 @@ export default function Styleguide() {
 
       <section class={styles.section}>
         <h2 class={styles.sectionTitle}>Controls</h2>
+        <p>
+          A segmented control is a labelled group of toggle buttons (<code>aria-pressed</code>), not
+          a navigation landmark.
+        </p>
         <SegmentedControl
           ariaLabel="Styleguide view mode"
           value={viewMode()}
@@ -797,7 +811,9 @@ export default function Styleguide() {
           optional icons and a <code>danger</code> variant. Opening focuses the first action; arrow
           keys, Home, and End move through the menu. Like every popover, tapping outside closes it
           and the tap is swallowed by a backdrop, so it can’t accidentally trigger the control
-          underneath. The backdrop is visible on touch devices.
+          underneath. The backdrop is visible on touch devices. Tab closes a menu; any other popover
+          (the reminder and assignee pickers) is a labelled modal dialog that keeps Tab inside until
+          it closes.
         </p>
         <div class={styles.row}>
           <Menu
@@ -836,7 +852,9 @@ export default function Styleguide() {
           The positioning primitive behind <code>Menu</code> and the reminder picker. Portaled and
           anchored to an element; flips above or clamps when it would leave the viewport. Escape or
           a tap on the backdrop closes it, and focus returns to the anchor. Consumers style the
-          surface via <code>class</code>.
+          surface via <code>class</code>. It is a modal <code>role="dialog"</code> by default, so
+          pass an <code>ariaLabel</code>, move focus inside on open, and Tab stays inside; menus
+          pass <code>role="menu"</code>.
         </p>
         <div class={styles.row}>
           <Button
@@ -853,8 +871,16 @@ export default function Styleguide() {
               align="start"
               onClose={() => setPopoverOpen(false)}
               class={styles.popoverDemo}
+              ariaLabel="Demo popover"
             >
-              Any content goes here.
+              <p>Any content goes here.</p>
+              <Button
+                size="sm"
+                ref={(el) => queueMicrotask(() => el.focus({ preventScroll: true }))}
+                onClick={() => setPopoverOpen(false)}
+              >
+                Done
+              </Button>
             </Popover>
           </Show>
         </div>

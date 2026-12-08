@@ -95,14 +95,10 @@ const EVENT_HANDLERS: SSEEventHandlers = {
   'member.updated': (d) => updateMemberInStore(d.member),
   'member.removed': (d) => {
     // If the server just removed *us*, the join token is already invalid.
-    // Drop it locally and bounce to /join instead of letting the SPA carry
-    // a dead credential until the next 401.
+    // Recover now instead of letting the SPA carry a dead credential until
+    // the next 401 — through the same path that 401 would take.
     if (currentSlug && getMemberId(currentSlug) === d.memberId) {
-      // Best-effort: drop the browser's PushSubscription before the redirect
-      // so the next user on a shared browser doesn't inherit this one.
-      void clearPushSubscription(currentSlug);
-      clearIdentity(currentSlug);
-      window.location.assign(`/${currentSlug}/join`);
+      handleUnauthorized(currentSlug);
       return;
     }
     removeMember(d.memberId);

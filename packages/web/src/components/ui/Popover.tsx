@@ -2,6 +2,7 @@ import type { JSX } from 'solid-js';
 import { createSignal, onCleanup, onMount } from 'solid-js';
 import { Portal } from 'solid-js/web';
 import styles from './Popover.module.css';
+import { trapTab } from './focusable';
 
 interface PopoverProps {
   anchor: HTMLElement;
@@ -9,6 +10,10 @@ interface PopoverProps {
   align?: 'start' | 'end';
   offset?: number;
   class?: string;
+  /** Menus pass "menu" and own their keyboard model; everything else is a
+   *  modal dialog (the scrim makes it one) with Tab kept inside. */
+  role?: 'dialog' | 'menu';
+  ariaLabel?: string;
   children: JSX.Element;
   'data-testid'?: string;
 }
@@ -60,6 +65,9 @@ export default function Popover(props: PopoverProps) {
 
   function handleKey(e: KeyboardEvent) {
     if (e.key === 'Escape') props.onClose();
+    // Portalled to the end of <body>: an unhandled Tab walks the page behind
+    // the scrim, or out of the document, while the scrim eats every click.
+    trapTab(e, popoverRef);
   }
 
   onMount(() => {
@@ -109,6 +117,10 @@ export default function Popover(props: PopoverProps) {
       <div
         ref={popoverRef}
         class={props.class}
+        role={props.role ?? 'dialog'}
+        aria-modal={props.role === 'menu' ? undefined : 'true'}
+        aria-label={props.ariaLabel}
+        tabIndex={-1}
         style={{
           position: 'fixed',
           top: `${pos().top}px`,

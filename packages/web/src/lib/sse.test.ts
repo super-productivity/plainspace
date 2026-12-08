@@ -190,6 +190,18 @@ describe('unauthorized recovery', () => {
     expect(state.connected).toBe(false);
   });
 
+  it('takes the same recovery path when the stream says we were removed', async () => {
+    seedIdentity();
+    connectSSE(SLUG);
+    await flush();
+
+    streams[0].emit('event: member.removed\ndata: {"memberId":"m-self"}\n\n');
+    await flush();
+
+    expect(localStorage.getItem(IDENTITY_KEY)).toBeNull();
+    expect(locationReplace).toHaveBeenCalledWith(`/${SLUG}/join?recover=1`);
+  });
+
   it('retries instead of signing out when the token was rotated meanwhile', async () => {
     seedIdentity('tok-old');
     fetchMock.mockImplementationOnce(async () => {
