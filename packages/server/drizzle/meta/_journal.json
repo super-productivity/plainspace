@@ -225,6 +225,13 @@
       "when": 1788912000000,
       "tag": "0031_hash_email_codes",
       "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1788998400000,
+      "tag": "0032_items_updated_at_clock",
+      "breakpoints": true
     }
   ]
 }
