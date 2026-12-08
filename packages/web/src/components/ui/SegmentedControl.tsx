@@ -20,7 +20,8 @@ export default function SegmentedControl(props: SegmentedControlProps) {
   const className = () => [styles.control, local.class ?? ''].filter(Boolean).join(' ');
 
   return (
-    <nav class={className()} aria-label={local.ariaLabel}>
+    // A group of toggle buttons, not site navigation: no landmark.
+    <div class={className()} role="group" aria-label={local.ariaLabel}>
       <For each={local.options}>
         {(option) => (
           <button
@@ -34,6 +35,6 @@ export default function SegmentedControl(props: SegmentedControlProps) {
           </button>
         )}
       </For>
-    </nav>
+    </div>
   );
 }

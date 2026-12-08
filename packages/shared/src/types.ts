@@ -70,6 +70,9 @@ export interface Item {
   createdBy: string | null;
   remindAt: string | null;
   createdAt: string;
+  /** Bumped by a DB trigger on every write; orders racing PATCH responses and
+   *  SSE echoes on the client. */
+  updatedAt: string;
   repeat: RepeatRule | null;
 }
 

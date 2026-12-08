@@ -29,6 +29,7 @@ export default function MemberPicker(props: MemberPickerProps) {
       anchor={props.anchor}
       onClose={props.onClose}
       class={styles.popover}
+      ariaLabel="Assign to"
       data-testid="member-picker"
     >
       <button

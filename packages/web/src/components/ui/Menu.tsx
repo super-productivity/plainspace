@@ -1,4 +1,4 @@
-import { For, Show, createSignal, type JSX } from 'solid-js';
+import { Index, Show, createEffect, createSignal, on, type JSX } from 'solid-js';
 import Popover from './Popover';
 import styles from './Menu.module.css';
 
@@ -32,6 +32,19 @@ export default function Menu(props: MenuProps) {
   let triggerRef: HTMLButtonElement | undefined;
   const itemRefs: HTMLButtonElement[] = [];
   const [open, setOpen] = createSignal(false);
+
+  // Items are keyed by position, so if the count changes while open (e.g. a
+  // collaborator's reorder adds or drops "Move up"), the focused slot would
+  // silently hold a different action. Close instead; Popover returns focus to
+  // the trigger.
+  createEffect(
+    on(
+      () => open() && props.items.length,
+      (count, prev) => {
+        if (count && prev && count !== prev) setOpen(false);
+      },
+    ),
+  );
 
   function openMenu() {
     props.onOpen?.();
@@ -86,34 +99,40 @@ export default function Menu(props: MenuProps) {
           anchor={triggerRef!}
           onClose={() => setOpen(false)}
           class={styles.menu}
+          role="menu"
+          ariaLabel={props.label}
           data-testid={props.menuTestId}
         >
-          <div role="menu" aria-label={props.label} onKeyDown={handleMenuKeyDown}>
-            <For each={props.items}>
+          <div onKeyDown={handleMenuKeyDown}>
+            {/* Keyed by position, not identity: callers build fresh item
+                objects on every read, so <For> would remount every button on
+                any reactive change (e.g. a collaborator's edit) and drop the
+                focused item to <body>. */}
+            <Index each={props.items}>
               {(item, index) => (
                 <button
-                  ref={(element) => (itemRefs[index()] = element)}
+                  ref={(element) => (itemRefs[index] = element)}
                   type="button"
                   role="menuitem"
                   // Arrow keys move between items (APG); only the trigger is in
                   // the tab sequence.
                   tabindex="-1"
-                  class={`${styles.item} ${item.danger ? styles.danger : ''}`}
+                  class={`${styles.item} ${item().danger ? styles.danger : ''}`}
                   onClick={() => {
                     // Close first so the popover's focus-return runs before the
                     // action moves focus (e.g. Rename focuses the title input).
                     setOpen(false);
-                    item.onSelect(triggerRef!);
+                    item().onSelect(triggerRef!);
                   }}
-                  data-testid={item.testId}
+                  data-testid={item().testId}
                 >
-                  <Show when={item.icon}>
-                    <span class={styles.icon}>{item.icon}</span>
+                  <Show when={item().icon}>
+                    <span class={styles.icon}>{item().icon}</span>
                   </Show>
-                  {item.label}
+                  {item().label}
                 </button>
               )}
-            </For>
+            </Index>
           </div>
         </Popover>
       </Show>

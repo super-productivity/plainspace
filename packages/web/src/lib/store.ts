@@ -118,7 +118,9 @@ export function updateItem(item: Item) {
   setState(
     produce((s) => {
       const idx = s.items.findIndex((i) => i.id === item.id);
-      if (idx === -1) return;
+      // Same race as updateProject: a late PATCH response must not revert a
+      // newer SSE echo (or a newer response) that already landed.
+      if (idx === -1 || item.updatedAt < s.items[idx].updatedAt) return;
       // Keep the keyed row mounted across ordinary SSE edits. Assigning an
       // unchanged value is already a no-op in the Solid store, so the actor's
       // PATCH response and its byte-identical SSE echo remain cheap.

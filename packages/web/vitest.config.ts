@@ -10,6 +10,7 @@ export default defineConfig({
   // the browser dev build or reactivity/JSX rendering won't work under jsdom.
   resolve: {
     conditions: ['development', 'browser'],
+    alias: { 'virtual:pwa-register': new URL('./test/pwa-register.ts', import.meta.url).pathname },
   },
   test: {
     environment: 'jsdom',
