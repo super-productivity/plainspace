@@ -66,4 +66,25 @@ describe('GET /api/projects/:slug/activity — stable cursor', () => {
 
     expect(res.status).toBe(400);
   });
+
+  it('ignores the removed legacy `before` timestamp cursor', async () => {
+    const { project } = await createProject();
+    const { member, token } = await authedMember(project.id);
+    await db.insert(activity).values({
+      projectId: project.id,
+      memberId: member.id,
+      action: 'item.created',
+      targetType: 'item',
+      targetId: randomUUID(),
+      meta: { text: 'Entry' },
+      createdAt: new Date('2026-07-10T10:00:00.000Z'),
+    });
+
+    // A malformed or older-than-everything `before` used to 400 or filter.
+    for (const before of ['not-a-date', '2000-01-01T00:00:00.000Z']) {
+      const res = await getActivity(project.slug, token, `before=${before}`);
+      expect(res.status).toBe(200);
+      expect(((await res.json()) as { entries: unknown[] }).entries).toHaveLength(1);
+    }
+  });
 });
