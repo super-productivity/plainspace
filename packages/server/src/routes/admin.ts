@@ -88,7 +88,7 @@ adminRoutes.delete(
     }
 
     // Body is optional; legacy callers (no JSON) still work.
-    const rawBody = await c.req.json().catch(() => null);
+    const rawBody = await readJson(c);
     const reason =
       typeof rawBody === 'object' &&
       rawBody !== null &&
