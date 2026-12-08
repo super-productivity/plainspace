@@ -118,6 +118,79 @@ describe('POST /api/projects/:slug/auth/verify-login-code — additive sessions'
   });
 });
 
+describe('POST /api/projects/:slug/auth/verify-login-code — failure paths', () => {
+  let ip = 1;
+  const verify = (slug: string, body: object) =>
+    app.request(
+      `/api/projects/${slug}/auth/verify-login-code`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      },
+      {
+        incoming: {
+          socket: { remoteAddress: `10.89.0.${ip++}`, remotePort: 1, remoteFamily: 'IPv4' },
+        },
+      } as unknown as Parameters<typeof app.request>[2],
+    );
+  const plant = (projectId: string, email: string, opts: { expiresAt?: Date; usedAt?: Date }) =>
+    db.insert(loginVerifications).values({
+      projectId,
+      ...encryptedEmailFields(email),
+      code: '123456',
+      expiresAt: opts.expiresAt ?? new Date(Date.now() + 60_000),
+      usedAt: opts.usedAt ?? null,
+    });
+  const freshEmail = () => `fail-${randomBytes(4).toString('hex')}@example.com`;
+
+  it('422s a malformed email or code', async () => {
+    const { project } = await createProject();
+    expect((await verify(project.slug, { email: 'nope', code: '123456' })).status).toBe(422);
+    expect((await verify(project.slug, { email: freshEmail(), code: '12ab56' })).status).toBe(422);
+  });
+
+  it('400s a wrong, expired or already-used code without issuing a session', async () => {
+    const { project } = await createProject();
+    const wrong = freshEmail();
+    const expired = freshEmail();
+    const used = freshEmail();
+    for (const email of [wrong, expired, used]) await verifiedMemberWithToken(project.id, email);
+    await plant(project.id, wrong, {});
+    await plant(project.id, expired, { expiresAt: new Date(Date.now() - 1000) });
+    await plant(project.id, used, { usedAt: new Date() });
+    const before = await db.select().from(memberTokens);
+
+    expect((await verify(project.slug, { email: wrong, code: '654321' })).status).toBe(400);
+    expect((await verify(project.slug, { email: expired, code: '123456' })).status).toBe(400);
+    expect((await verify(project.slug, { email: used, code: '123456' })).status).toBe(400);
+    expect(await db.select().from(memberTokens)).toHaveLength(before.length);
+  });
+
+  it('400s a valid code when no verified member owns the email, and burns the code', async () => {
+    const { project } = await createProject();
+    const email = freshEmail();
+    await plant(project.id, email, {});
+
+    expect((await verify(project.slug, { email, code: '123456' })).status).toBe(400);
+    const [row] = await db
+      .select()
+      .from(loginVerifications)
+      .where(eq(loginVerifications.projectId, project.id));
+    expect(row.usedAt).not.toBeNull();
+  });
+
+  it('a code is single-use: replaying a redeemed code fails', async () => {
+    const { project } = await createProject();
+    const email = freshEmail();
+    await verifiedMemberWithToken(project.id, email);
+    await plant(project.id, email, {});
+
+    expect((await verify(project.slug, { email, code: '123456' })).status).toBe(200);
+    expect((await verify(project.slug, { email, code: '123456' })).status).toBe(400);
+  });
+});
+
 describe('login-code rate limits', () => {
   let ip = 1;
   const freshEnv = () =>

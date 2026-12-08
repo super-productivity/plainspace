@@ -369,3 +369,81 @@ describe('POST /api/projects/:slug/auth/connect-verified', () => {
     expect(row.emailVerified).toBe(false);
   });
 });
+
+describe('verify / verify-merge attempt caps', () => {
+  // Plant a pending code for `memberId` directly, so tests don't spend the
+  // per-email request throttle.
+  async function plantCode(memberId: string, email: string): Promise<void> {
+    await db.insert(emailVerifications).values({
+      memberId,
+      ...encryptedEmailFields(email),
+      code: '123456',
+      expiresAt: new Date(Date.now() + 60_000),
+    });
+  }
+
+  it('/verify refuses even the right code after 6 wrong guesses by one member', async () => {
+    const { project } = await createProject();
+    const { member, token } = await authedMember(project.id);
+    await plantCode(member.id, uniqueEmail());
+
+    for (let i = 0; i < 6; i++) {
+      expect(
+        (await post(project.slug, 'verify', token, { code: '000000' }, freshConnEnv())).status,
+      ).toBe(400);
+    }
+    const res = await post(project.slug, 'verify', token, { code: '123456' }, freshConnEnv());
+    expect(res.status).toBe(429);
+    expect((await memberRows(member.id))[0].emailVerified).toBe(false);
+  });
+
+  it('/verify-merge shares the member bucket with /verify', async () => {
+    const { project } = await createProject();
+    const { member, token } = await authedMember(project.id);
+    await plantCode(member.id, uniqueEmail());
+
+    for (let i = 0; i < 3; i++) {
+      await post(project.slug, 'verify', token, { code: '000000' }, freshConnEnv());
+      await post(project.slug, 'verify-merge', token, { code: '000000' }, freshConnEnv());
+    }
+    const res = await post(project.slug, 'verify-merge', token, { code: '123456' }, freshConnEnv());
+    expect(res.status).toBe(429);
+  });
+
+  it('a fresh guest member cannot reset the per-email budget', async () => {
+    const { project } = await createProject();
+    const email = uniqueEmail();
+    const first = await authedMember(project.id);
+    const second = await authedMember(project.id);
+    await plantCode(first.member.id, email);
+    await plantCode(second.member.id, email);
+
+    for (let i = 0; i < 6; i++) {
+      await post(project.slug, 'verify', first.token, { code: '000000' }, freshConnEnv());
+    }
+    const res = await post(
+      project.slug,
+      'verify',
+      second.token,
+      { code: '123456' },
+      freshConnEnv(),
+    );
+    expect(res.status).toBe(429);
+  });
+
+  it('caps attempts per client IP across members', async () => {
+    const { project } = await createProject();
+    const env = freshConnEnv();
+    const statuses: number[] = [];
+    // 10 per IP; each member stays under its own cap of 6.
+    for (let m = 0; m < 2; m++) {
+      const { member, token } = await authedMember(project.id);
+      await plantCode(member.id, uniqueEmail());
+      for (let i = 0; i < 6; i++) {
+        statuses.push((await post(project.slug, 'verify', token, { code: '000000' }, env)).status);
+      }
+    }
+    expect(statuses.slice(0, 10).every((s) => s === 400)).toBe(true);
+    expect(statuses.slice(10)).toEqual([429, 429]);
+  });
+});
