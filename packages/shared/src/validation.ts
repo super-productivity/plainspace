@@ -5,6 +5,7 @@ import {
   MAX_DISPLAY_NAME_LENGTH,
   MAX_ITEM_TEXT_LENGTH,
   MAX_ITEMS_PER_PROJECT,
+  MAX_ITEM_POSITION,
   MAX_POLL_QUESTION_LENGTH,
   MAX_POLL_OPTION_LENGTH,
   MIN_POLL_OPTIONS,
@@ -19,7 +20,7 @@ import {
 export const CreateProjectSchema = z.object({
   name: z.string().trim().min(1).max(MAX_PROJECT_NAME_LENGTH),
   purpose: z.string().trim().max(MAX_PURPOSE_LENGTH).default(''),
-  displayName: z.string().min(1).max(MAX_DISPLAY_NAME_LENGTH),
+  displayName: z.string().trim().min(1).max(MAX_DISPLAY_NAME_LENGTH),
   email: z.string().email().max(255),
   // 6-digit code from POST /api/auth/request-creation-code. Required in
   // production; ignored when the server is running in dev mode.
@@ -51,7 +52,7 @@ export type UpdateProjectSettingsInput = z.infer<typeof UpdateProjectSettingsSch
 export const CreateSpaceViaTokenSchema = z.object({
   name: z.string().trim().min(1).max(MAX_PROJECT_NAME_LENGTH),
   purpose: z.string().trim().max(MAX_PURPOSE_LENGTH).default(''),
-  displayName: z.string().min(1).max(MAX_DISPLAY_NAME_LENGTH).optional(),
+  displayName: z.string().trim().min(1).max(MAX_DISPLAY_NAME_LENGTH).optional(),
 });
 
 const TaskScheduleSchema = z.string().datetime({ offset: true }).nullable();
@@ -63,7 +64,11 @@ const TaskScheduleSchema = z.string().datetime({ offset: true }).nullable();
 // optional `scheduledAt` → remindAt (same naming as the PATCH below).
 export const CreateTaskViaTokenSchema = z.object({
   spaceId: z.string().min(1).max(255),
-  title: z.string().min(1).max(MAX_ITEM_TEXT_LENGTH),
+  title: z
+    .string()
+    .min(1)
+    .max(MAX_ITEM_TEXT_LENGTH)
+    .refine((title) => title.trim() !== '', 'Title must not be blank'),
   scheduledAt: TaskScheduleSchema.optional(),
 });
 
@@ -110,25 +115,11 @@ export const ConnectRequestSchema = z.object({
 });
 
 export const JoinProjectSchema = z.object({
-  displayName: z.string().min(1).max(MAX_DISPLAY_NAME_LENGTH),
-});
-
-export const UpdateListSchema = z.object({
-  columns: z
-    .array(
-      z.object({
-        id: z.string().min(1).max(50),
-        name: z.string().min(1).max(50),
-      }),
-    )
-    .min(1)
-    .max(20)
-    .nullable()
-    .optional(),
+  displayName: z.string().trim().min(1).max(MAX_DISPLAY_NAME_LENGTH),
 });
 
 export const CreateItemSchema = z.object({
-  text: z.string().min(1).max(MAX_ITEM_TEXT_LENGTH),
+  text: z.string().trim().min(1).max(MAX_ITEM_TEXT_LENGTH),
   columnId: z.string().min(1).max(50).optional(),
   // Target list. Omitted ⇒ the project's primary (hero) list. Set to a
   // checklist panel's list to add an item there. The server validates it
@@ -136,7 +127,7 @@ export const CreateItemSchema = z.object({
   listId: z.string().uuid().optional(),
 });
 
-const ItemPositionSchema = z.number().int().positive().max(2_147_483_647);
+const ItemPositionSchema = z.number().int().positive().max(MAX_ITEM_POSITION);
 
 // Atomic position rewrites used only when a list's midpoint gaps are exhausted.
 // Every row carries its effective list so the server can validate the complete
@@ -219,7 +210,7 @@ export type RepeatRuleInput = z.infer<typeof RepeatRuleInputSchema>;
 
 export const UpdateItemSchema = z
   .object({
-    text: z.string().min(1).max(MAX_ITEM_TEXT_LENGTH).optional(),
+    text: z.string().trim().min(1).max(MAX_ITEM_TEXT_LENGTH).optional(),
     checked: z.boolean().optional(),
     assignedTo: z.string().uuid().nullable().optional(),
     // Move the item to another list in the same project (drag-and-drop between
@@ -276,7 +267,7 @@ export type PushSubscriptionInput = z.infer<typeof PushSubscriptionSchema>;
 
 export const UpdateMemberSchema = z
   .object({
-    displayName: z.string().min(1).max(MAX_DISPLAY_NAME_LENGTH).optional(),
+    displayName: z.string().trim().min(1).max(MAX_DISPLAY_NAME_LENGTH).optional(),
     emailNotifications: z.boolean().optional(),
   })
   .refine((d) => d.displayName !== undefined || d.emailNotifications !== undefined, {
@@ -361,7 +352,6 @@ export type CreateProjectInput = z.infer<typeof CreateProjectSchema>;
 export type RequestCreationCodeInput = z.infer<typeof RequestCreationCodeSchema>;
 export type ConnectRequestInput = z.infer<typeof ConnectRequestSchema>;
 export type JoinProjectInput = z.infer<typeof JoinProjectSchema>;
-export type UpdateListInput = z.infer<typeof UpdateListSchema>;
 export type CreateItemInput = z.infer<typeof CreateItemSchema>;
 export type ReorderItemsInput = z.infer<typeof ReorderItemsSchema>;
 export type CreateTaskViaTokenInput = z.infer<typeof CreateTaskViaTokenSchema>;

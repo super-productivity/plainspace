@@ -16,16 +16,16 @@ export const dsaRoutes = new Hono();
 
 // POST /api/dsa/notice -- DSA Art. 16 notice intake
 dsaRoutes.post('/notice', async (c) => {
-  const ip = getClientIp(c);
-  if (!checkRateLimit(`dsa-notice:${ip}`, NOTICE_RATE_LIMIT, NOTICE_WINDOW_MS)) {
-    return c.json({ error: 'Too many notices submitted from this address. Try again later.' }, 429);
-  }
-
   const body = await readJson(c);
   if (body === null) return c.json({ error: 'Invalid JSON body' }, 400);
   const parsed = DsaNoticeSchema.safeParse(body);
   if (!parsed.success) {
     return c.json({ error: 'Validation failed', details: parsed.error.flatten() }, 422);
+  }
+
+  // Counted only for well-formed notices, so a reporter's typo doesn't burn the allowance.
+  if (!checkRateLimit(`dsa-notice:${getClientIp(c)}`, NOTICE_RATE_LIMIT, NOTICE_WINDOW_MS)) {
+    return c.json({ error: 'Too many notices submitted from this address. Try again later.' }, 429);
   }
   const data = parsed.data;
 

@@ -10,6 +10,7 @@ import { serializeScratchpad } from '../lib/serialize.js';
 import { sseManager } from '../services/sse-manager.js';
 import { recordActivity } from '../services/activity.js';
 import { readJson } from '../lib/json.js';
+import { checkRateLimit } from '../lib/rate-limit.js';
 
 export const scratchpadRoutes = new Hono<{ Variables: ProjectContext & AuthContext }>();
 
@@ -18,6 +19,12 @@ scratchpadRoutes.patch('/:padId', authMiddleware, uuidParam('padId'), async (c) 
   const project = c.get('project');
   const member = c.get('member');
   const padId = c.req.param('padId');
+
+  // Each save (up to 50k chars) is broadcast to every stream in the Space, so
+  // bound it per member. Well above the client's 500 ms save debounce.
+  if (!checkRateLimit(`scratchpad-update:${member.id}`, 180, 60_000)) {
+    return c.json({ error: 'Too many saves, slow down a moment' }, 429);
+  }
 
   const body = await readJson(c);
   if (body === null) {
@@ -73,6 +80,11 @@ scratchpadRoutes.post('/:padId/editing', authMiddleware, uuidParam('padId'), asy
   const project = c.get('project');
   const member = c.get('member');
   const padId = c.req.param('padId');
+
+  // Ephemeral fan-out to the whole Space; the client pings every few seconds.
+  if (!checkRateLimit(`scratchpad-editing:${member.id}`, 60, 60_000)) {
+    return c.json({ error: 'Too many updates, slow down a moment' }, 429);
+  }
 
   const body = await readJson(c);
   if (body === null) {

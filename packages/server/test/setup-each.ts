@@ -11,6 +11,9 @@ beforeEach(async () => {
     DO $$
     DECLARE names text;
     BEGIN
+      -- Silence the per-table "truncate cascades to …" NOTICEs, which postgres.js
+      -- prints for every test otherwise. Transaction-local, so it resets after.
+      PERFORM set_config('client_min_messages', 'warning', true);
       SELECT string_agg(quote_ident(tablename), ', ') INTO names
       FROM pg_tables
       WHERE schemaname = 'public';

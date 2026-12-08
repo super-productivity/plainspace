@@ -31,8 +31,8 @@ test('link joining off blocks new joins', async ({ context }) => {
   // Create project via API
   const email = `private-admin-${Date.now()}@test.local`;
   const result = await createProjectViaApi('Link Joining Off Space', 'Admin', email);
-  const { project, token } = result;
-  await verifyMemberViaApi(project.slug, token, email);
+  const { project } = result;
+  const token = await verifyMemberViaApi(project.slug, result.token, email);
 
   // Turn link joining off via API.
   const settingsRes = await fetch(`${API_BASE}/projects/${project.slug}/auth/settings`, {
@@ -58,8 +58,8 @@ test('link joining off blocks new joins', async ({ context }) => {
 test('link joining off header hides the join link button', async ({ page }) => {
   const email = `private-link-${Date.now()}@test.local`;
   const result = await createProjectViaApi('Link Joining Off Header', 'Admin', email);
-  const { project, member, token } = result;
-  await verifyMemberViaApi(project.slug, token, email);
+  const { project, member } = result;
+  const token = await verifyMemberViaApi(project.slug, result.token, email);
 
   const settingsRes = await fetch(`${API_BASE}/projects/${project.slug}/auth/settings`, {
     method: 'PATCH',

@@ -83,7 +83,13 @@ export async function uploadAttachmentViaApi(
   });
 }
 
-export async function verifyMemberViaApi(slug: string, token: string, email: string) {
+// Verifying rotates the member's sessions (session-fixation defense), so the
+// token passed in stops working; use the returned one afterwards.
+export async function verifyMemberViaApi(
+  slug: string,
+  token: string,
+  email: string,
+): Promise<string> {
   const auth = { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` };
   const { devCode } = await apiRequest<{ devCode?: string }>(
     `/projects/${slug}/auth/request-verification`,
@@ -98,9 +104,10 @@ export async function verifyMemberViaApi(slug: string, token: string, email: str
     throw new Error(`Verification request for ${email} in ${slug} did not return a devCode`);
   }
 
-  await apiRequest<unknown>(`/projects/${slug}/auth/verify`, {
+  const verified = await apiRequest<{ token: string }>(`/projects/${slug}/auth/verify`, {
     method: 'POST',
     headers: auth,
     body: JSON.stringify({ code: devCode }),
   });
+  return verified.token;
 }

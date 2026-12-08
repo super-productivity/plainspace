@@ -1,5 +1,5 @@
 import { Hono } from 'hono';
-import { eq, and, desc, gte } from 'drizzle-orm';
+import { eq, and, desc, gte, inArray } from 'drizzle-orm';
 import { db } from '../db/connection.js';
 import { activity, members } from '../db/schema.js';
 import { authMiddleware, type AuthContext } from '../middleware/auth.js';
@@ -15,7 +15,13 @@ nudgeRoutes.get('/', authMiddleware, async (c) => {
   // Get activity from last 24 hours
   const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
   const recentActivity = await db.query.activity.findMany({
-    where: and(eq(activity.projectId, project.id), gte(activity.createdAt, since)),
+    // Only the actions the nudge renders, so other activity can't crowd them
+    // out of the 20-row window.
+    where: and(
+      eq(activity.projectId, project.id),
+      gte(activity.createdAt, since),
+      inArray(activity.action, ['item.created', 'item.checked', 'member.joined']),
+    ),
     orderBy: [desc(activity.createdAt)],
     limit: 20,
   });
@@ -34,6 +40,9 @@ nudgeRoutes.get('/', authMiddleware, async (c) => {
   for (const entry of recentActivity) {
     const name = entry.memberId ? (memberMap.get(entry.memberId) ?? 'Someone') : 'Someone';
     const meta = entry.meta as Record<string, unknown>;
+    // A deleted item's activity meta is scrubbed to {} — skip it rather than
+    // print `added "undefined"`.
+    if (entry.action !== 'member.joined' && typeof meta.text !== 'string') continue;
 
     switch (entry.action) {
       case 'item.created':

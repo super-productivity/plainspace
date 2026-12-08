@@ -1,4 +1,4 @@
-import nodemailer from 'nodemailer';
+import nodemailer, { type SendMailOptions } from 'nodemailer';
 
 // Fail-closed: anything other than an explicit 'development' is treated as
 // production so a missing/mistyped NODE_ENV cannot silently route legal mail
@@ -21,7 +21,28 @@ const transporter = isDev
       auth: process.env.SMTP_USER
         ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS }
         : undefined,
+      // nodemailer's defaults (2 min connect, 10 min socket) let one stalled
+      // relay hold a reminder sweep tick for minutes.
+      connectionTimeout: 30_000,
+      socketTimeout: 60_000,
     });
+
+// SMTP errors echo recipient addresses (EENVELOPE `rejected`, the `response`
+// text) and callers log whatever they catch, so rethrow a summary that keeps
+// only the machine-readable codes — emails stay out of plaintext logs.
+async function deliver(mail: SendMailOptions): Promise<void> {
+  try {
+    await transporter!.sendMail(mail);
+  } catch (err) {
+    const { code, responseCode, command } = err as {
+      code?: string;
+      responseCode?: number;
+      command?: string;
+    };
+    const detail = [code, responseCode, command].filter(Boolean).join(' ');
+    throw new Error(`SMTP send failed: ${detail || 'unknown error'}`);
+  }
+}
 
 const FROM_EMAIL = process.env.FROM_EMAIL || 'noreply@plainspace.org';
 const CONTACT_EMAIL = process.env.CONTACT_EMAIL || 'hello@plainspace.org';
@@ -89,7 +110,7 @@ export async function sendVerificationCode(
     return;
   }
 
-  await transporter!.sendMail({ from: FROM_EMAIL, to: email, subject, text, html });
+  await deliver({ from: FROM_EMAIL, to: email, subject, text, html });
 }
 
 // "Open your Spaces by email": emails the address owner one-click sign-in links to the
@@ -136,7 +157,7 @@ export async function sendSpacesList(
     return;
   }
 
-  await transporter!.sendMail({ from: FROM_EMAIL, to: email, subject, text, html });
+  await deliver({ from: FROM_EMAIL, to: email, subject, text, html });
 }
 
 // Item reminder fallback. Sent by the reminder sweep when the target member
@@ -153,7 +174,9 @@ export async function sendReminderEmail(input: {
   const safeText = escapeHtml(input.itemText);
   const safeProject = escapeHtml(input.projectName);
   const safeUrl = escapeHtml(input.itemUrl);
-  const truncated = input.itemText.length > 60 ? input.itemText.slice(0, 57) + '…' : input.itemText;
+  // By code point, so an emoji's surrogate pair is never split into mojibake.
+  const chars = [...input.itemText];
+  const truncated = chars.length > 60 ? `${chars.slice(0, 57).join('')}…` : input.itemText;
   const subject = `Reminder: ${truncated}`;
   const optOut = 'To stop reminder emails, open the Space and turn them off under "Your account".';
   const text = `Reminder for "${input.itemText}" in ${input.projectName}.\n\nOpen: ${input.itemUrl}\n\n${optOut}`;
@@ -174,7 +197,7 @@ export async function sendReminderEmail(input: {
     return;
   }
 
-  await transporter!.sendMail({ from: FROM_EMAIL, to: input.toEmail, subject, text, html });
+  await deliver({ from: FROM_EMAIL, to: input.toEmail, subject, text, html });
 }
 
 const CONTACT_SUBJECTS: Record<string, string> = {
@@ -211,7 +234,7 @@ export async function sendContactMessage(input: {
     return;
   }
 
-  await transporter!.sendMail({
+  await deliver({
     from: FROM_EMAIL,
     to: CONTACT_EMAIL,
     replyTo: input.email,
@@ -258,7 +281,7 @@ export async function sendDsaNoticeAck(input: {
     return;
   }
 
-  await transporter!.sendMail({
+  await deliver({
     from: FROM_EMAIL,
     to: input.submitterEmail,
     subject,
@@ -312,7 +335,7 @@ export async function sendDsaNoticeToOperator(input: {
     return;
   }
 
-  await transporter!.sendMail({
+  await deliver({
     from: FROM_EMAIL,
     to: CONTACT_EMAIL,
     replyTo: input.submitterEmail ?? undefined,
@@ -404,7 +427,7 @@ export async function sendStatementOfReasons(input: {
     return;
   }
 
-  await transporter!.sendMail({
+  await deliver({
     from: FROM_EMAIL,
     to: input.toEmail,
     subject,

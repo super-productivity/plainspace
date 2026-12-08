@@ -204,6 +204,13 @@
       "when": 1786233600000,
       "tag": "0028_member_email_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1787529600000,
+      "tag": "0029_query_indexes",
+      "breakpoints": true
     }
   ]
 }

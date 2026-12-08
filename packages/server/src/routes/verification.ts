@@ -4,7 +4,7 @@ import { db } from '../db/connection.js';
 import { members, emailVerifications } from '../db/schema.js';
 import { emailIndex, encryptedEmailFields } from '../lib/email-crypto.js';
 import { authMiddleware, type AuthContext } from '../middleware/auth.js';
-import { issueMemberToken } from '../lib/member-tokens.js';
+import { issueMemberToken, reissueMemberSessions } from '../lib/member-tokens.js';
 import type { ProjectContext } from '../middleware/project.js';
 import { serializeMember } from '../lib/serialize.js';
 import { sseManager } from '../services/sse-manager.js';
@@ -12,7 +12,12 @@ import { sendVerificationCode } from '../services/email.js';
 import { mergeMemberInto } from '../services/member-merge.js';
 import { resolveProofEmail } from '../lib/proof-token.js';
 import { readJson } from '../lib/json.js';
-import { checkRateLimit, getClientIp, rateLimitEmailKey } from '../lib/rate-limit.js';
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitEmailKey,
+  releaseRateLimit,
+} from '../lib/rate-limit.js';
 import {
   CODE_EXPIRY_MS,
   CODE_REQUEST_WINDOW_MS,
@@ -31,8 +36,11 @@ const isDev = process.env.NODE_ENV === 'development';
 
 export const verificationRoutes = new Hono<{ Variables: ProjectContext & AuthContext }>();
 
-function verificationAttemptEmailKey(projectId: string, lookup: Buffer): string {
-  return `verify-code-email:${projectId}:${lookup.toString('hex')}`;
+// Email-keyed buckets are deliberately NOT per Space: a verified email is an
+// account-wide credential, so per-Space buckets would let an attacker multiply
+// guesses (and code emails) by joining N Spaces.
+function verificationAttemptEmailKey(lookup: Buffer): string {
+  return `verify-code-email:${lookup.toString('hex')}`;
 }
 
 async function cleanupExpiredVerificationRows(): Promise<void> {
@@ -64,17 +72,12 @@ verificationRoutes.post('/request-verification', authMiddleware, async (c) => {
 
   // Per-IP rate limit: max 5 verification requests per 10 minutes per IP.
   // Skipped in dev so the test suite can fan out without throttling.
-  if (!isDev && !checkRateLimit(`verify-req:${getClientIp(c)}`, 5, 10 * 60 * 1000)) {
+  const ipKey = `verify-req:${getClientIp(c)}`;
+  const emailKey = `verify-req-email:${rateLimitEmailKey(email)}`;
+  if (!isDev && !checkRateLimit(ipKey, 5, 10 * 60 * 1000)) {
     return c.json({ error: 'Please wait before requesting another code' }, 429);
   }
-  if (
-    !isDev &&
-    !checkRateLimit(
-      `verify-req-email:${project.id}:${rateLimitEmailKey(email)}`,
-      1,
-      CODE_REQUEST_WINDOW_MS,
-    )
-  ) {
+  if (!isDev && !checkRateLimit(emailKey, 1, CODE_REQUEST_WINDOW_MS)) {
     return c.json({ error: 'Please wait before requesting another code' }, 429);
   }
 
@@ -105,7 +108,16 @@ verificationRoutes.post('/request-verification', authMiddleware, async (c) => {
     expiresAt,
   });
 
-  await sendVerificationCode(email, code, project.name);
+  try {
+    await sendVerificationCode(email, code, project.name);
+  } catch (err) {
+    // Don't leave a code the user never received, which would also 429 their
+    // retry for the full window. Refund the throttles, as request-creation-code does.
+    await db.delete(emailVerifications).where(eq(emailVerifications.memberId, member.id));
+    releaseRateLimit(ipKey);
+    releaseRateLimit(emailKey);
+    throw err;
+  }
 
   return c.json({
     message: 'Verification code sent',
@@ -157,7 +169,7 @@ verificationRoutes.post('/verify', authMiddleware, async (c) => {
   if (
     !isDev &&
     !checkRateLimit(
-      verificationAttemptEmailKey(project.id, pendingVerification.emailLookup),
+      verificationAttemptEmailKey(pendingVerification.emailLookup),
       VERIFY_ATTEMPT_EMAIL_LIMIT,
       VERIFY_ATTEMPT_WINDOW_MS,
     )
@@ -166,7 +178,7 @@ verificationRoutes.post('/verify', authMiddleware, async (c) => {
   }
 
   type VerifyResult =
-    | { ok: true; member: typeof members.$inferSelect }
+    | { ok: true; member: typeof members.$inferSelect; token: string }
     | { ok: false; reason: 'invalid' }
     | { ok: false; reason: 'merge-available'; canonicalDisplayName: string | null };
 
@@ -198,22 +210,26 @@ verificationRoutes.post('/verify', authMiddleware, async (c) => {
 
     let updated: typeof members.$inferSelect;
     try {
-      [updated] = await tx
-        .update(members)
-        .set({
-          emailCiphertext: verification.emailCiphertext,
-          emailIv: verification.emailIv,
-          emailLookup: verification.emailLookup,
-          emailVerified: true,
-        })
-        .where(and(eq(members.id, member.id), eq(members.projectId, project.id)))
-        .returning();
+      // Savepoint: postgres.js rethrows any failed query in a transaction scope
+      // after the callback returns, so the 23505 catch below only takes effect
+      // when the UPDATE runs in its own (nested) scope.
+      [updated] = await tx.transaction((sp) =>
+        sp
+          .update(members)
+          .set({
+            emailCiphertext: verification.emailCiphertext,
+            emailIv: verification.emailIv,
+            emailLookup: verification.emailLookup,
+            emailVerified: true,
+          })
+          .where(and(eq(members.id, member.id), eq(members.projectId, project.id)))
+          .returning(),
+      );
     } catch (err) {
       // Concurrent verifier won the race: the app-level collision check passed
       // for both, but idx_members_project_email_verified rejects the second
-      // writer. Surface the same merge path. The tx is aborted here, so we
-      // can't re-read the winner's name — the client falls back to generic
-      // wording when canonicalDisplayName is null.
+      // writer. Surface the same merge path. canonicalDisplayName stays null —
+      // the client falls back to generic wording.
       if (err instanceof Error && (err as { code?: string }).code === '23505') {
         return { ok: false, reason: 'merge-available', canonicalDisplayName: null };
       }
@@ -221,7 +237,8 @@ verificationRoutes.post('/verify', authMiddleware, async (c) => {
     }
 
     await tx.delete(emailVerifications).where(eq(emailVerifications.memberId, member.id));
-    return { ok: true, member: updated };
+    const token = await reissueMemberSessions(tx, member.id);
+    return { ok: true, member: updated, token };
   });
 
   if (!result.ok) {
@@ -239,10 +256,12 @@ verificationRoutes.post('/verify', authMiddleware, async (c) => {
   }
   const updated = result.member;
 
-  const serialized = serializeMember(updated, updated.id);
+  // Every old session was revoked; drop their streams (the caller reconnects
+  // with the fresh token it gets back here).
+  sseManager.disconnectMember(project.id, updated.id);
   void sseManager.broadcast(project.id, 'member.updated', { member: serializeMember(updated) });
 
-  return c.json({ member: serialized });
+  return c.json({ member: serializeMember(updated, updated.id), token: result.token });
 });
 
 // POST /api/projects/:slug/auth/verify-merge - Confirm a merge that /verify
@@ -293,7 +312,7 @@ verificationRoutes.post('/verify-merge', authMiddleware, async (c) => {
   if (
     !isDev &&
     !checkRateLimit(
-      verificationAttemptEmailKey(project.id, pendingVerification.emailLookup),
+      verificationAttemptEmailKey(pendingVerification.emailLookup),
       VERIFY_ATTEMPT_EMAIL_LIMIT,
       VERIFY_ATTEMPT_WINDOW_MS,
     )
@@ -404,8 +423,7 @@ verificationRoutes.post('/connect-verified', authMiddleware, async (c) => {
   const lookup = emailIndex(email);
 
   type ConnectResult =
-    | { kind: 'verified'; member: typeof members.$inferSelect }
-    | { kind: 'merged'; member: typeof members.$inferSelect; token: string }
+    | { kind: 'verified' | 'merged'; member: typeof members.$inferSelect; token: string }
     | { kind: 'conflict' };
 
   const result = await db.transaction<ConnectResult>(async (tx) => {
@@ -426,13 +444,16 @@ verificationRoutes.post('/connect-verified', authMiddleware, async (c) => {
       return { kind: 'merged', member: updated, token: plaintext };
     }
 
+    let updated: typeof members.$inferSelect;
     try {
-      const [updated] = await tx
-        .update(members)
-        .set({ ...encryptedEmailFields(email), emailVerified: true })
-        .where(and(eq(members.id, member.id), eq(members.projectId, project.id)))
-        .returning();
-      return { kind: 'verified', member: updated };
+      // Savepoint so the 23505 catch below can take effect (see /verify).
+      [updated] = await tx.transaction((sp) =>
+        sp
+          .update(members)
+          .set({ ...encryptedEmailFields(email), emailVerified: true })
+          .where(and(eq(members.id, member.id), eq(members.projectId, project.id)))
+          .returning(),
+      );
     } catch (err) {
       // A concurrent verifier won the unique index in the gap above. Vanishingly
       // rare (caller just joined); ask them to reopen rather than racing a merge.
@@ -441,6 +462,7 @@ verificationRoutes.post('/connect-verified', authMiddleware, async (c) => {
       }
       throw err;
     }
+    return { kind: 'verified', member: updated, token: await reissueMemberSessions(tx, member.id) };
   });
 
   if (result.kind === 'conflict') {
@@ -463,8 +485,10 @@ verificationRoutes.post('/connect-verified', authMiddleware, async (c) => {
     });
   }
 
+  // Every old session was revoked (session-fixation defense); drop their streams.
+  sseManager.disconnectMember(project.id, member.id);
   void sseManager.broadcast(project.id, 'member.updated', {
     member: serializeMember(result.member),
   });
-  return c.json({ member: serializeMember(result.member, result.member.id) });
+  return c.json({ member: serializeMember(result.member, result.member.id), token: result.token });
 });

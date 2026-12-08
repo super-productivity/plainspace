@@ -21,9 +21,9 @@ import { authMiddleware, type AuthContext } from '../middleware/auth.js';
 import { issueMemberToken } from '../lib/member-tokens.js';
 import { emailIndex, encryptedEmailFields, normalizeEmail } from '../lib/email-crypto.js';
 import { resolveProofEmail } from '../lib/proof-token.js';
+import { allowCreationCodeAttempt } from '../lib/email-codes.js';
 import { projectMiddleware, type ProjectContext } from '../middleware/project.js';
 import { memberRoutes } from './members.js';
-import { listRoutes } from './lists.js';
 import { itemRoutes } from './items.js';
 import { activityRoutes } from './activity.js';
 import { nudgeRoutes } from './nudge.js';
@@ -84,6 +84,9 @@ projectRoutes.post('/', async (c) => {
   // slide the proof session's expiry, so it must not ride on this one.
   const proofEmail = await resolveProofEmail(proofToken);
   const proofVerified = proofEmail !== null && proofEmail === normalizeEmail(email);
+  if (!devBypass && !proofVerified && code && !allowCreationCodeAttempt(emailIndex(email))) {
+    return c.json({ error: 'Too many attempts, please try again later' }, 429);
+  }
 
   const { project, member, token } = await db.transaction(async (tx) => {
     // Canonicalize: emailIndex normalizes (trim + lowercase) before HMAC, so
@@ -302,7 +305,6 @@ slugRoutes.get('/', authMiddleware, async (c) => {
 
 // Mount sub-routes
 slugRoutes.route('/members', memberRoutes);
-slugRoutes.route('/lists', listRoutes);
 slugRoutes.route('/items', itemRoutes);
 slugRoutes.route('/activity', activityRoutes);
 slugRoutes.route('/nudge', nudgeRoutes);

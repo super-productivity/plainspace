@@ -68,13 +68,7 @@ authRoutes.post('/request-login-code', async (c) => {
 
   // Per-email rate limit, independent of IP, so a single email can't be spammed
   // even from a fresh IP per request.
-  if (
-    !checkRateLimit(
-      `login-code-email:${project.id}:${rateLimitEmailKey(email)}`,
-      1,
-      CODE_REQUEST_WINDOW_MS,
-    )
-  ) {
+  if (!checkRateLimit(`login-code-email:${rateLimitEmailKey(email)}`, 1, CODE_REQUEST_WINDOW_MS)) {
     // Still return the generic message — the rate limit shouldn't leak
     // whether the email is known.
     return c.json({ message: 'If that email is connected to this Space, a code is on the way.' });
@@ -171,16 +165,14 @@ authRoutes.post('/verify-login-code', async (c) => {
   }
   const email = rawEmail.toLowerCase();
 
-  // Per-(project,email) attempt limiter so distributed guessing can't outscale
-  // the IP limit. 5 attempts / 10 min leaves room for a legitimate user who
-  // mistyped, while the 6-digit code (1M space) is unreachable.
+  // Per-email attempt limiter so distributed guessing can't outscale the IP
+  // limit. Not per Space: one success signs in to every Space sharing the
+  // email (and find-spaces plants a code in each), so per-Space buckets would
+  // multiply the budget. 5 attempts / 10 min leaves room for a legitimate user
+  // who mistyped, while the 6-digit code (1M space) is unreachable.
   if (
     !isDev &&
-    !checkRateLimit(
-      `login-verify-email:${project.id}:${rateLimitEmailKey(email)}`,
-      5,
-      10 * 60 * 1000,
-    )
+    !checkRateLimit(`login-verify-email:${rateLimitEmailKey(email)}`, 5, 10 * 60 * 1000)
   ) {
     return c.json({ error: 'Too many attempts, please try again later' }, 429);
   }

@@ -2,7 +2,8 @@
 // is a member. Tokens are scoped to the email, not to a single project: if the
 // same verified email is a member of N projects, the token can act in all of
 // them. This is intentional so a user can use one PAT across all their Spaces.
-// Revocation is per-token via DELETE /auth/api-tokens/:id.
+// Revocation: DELETE /api/projects/:slug/auth/api-tokens revokes the email's
+// active token (there is at most one).
 import { Hono, type Context } from 'hono';
 import {
   eq,
@@ -78,12 +79,23 @@ async function queueAssignmentNotification(
 function scheduleUpdates(item: ItemRow, scheduledAt: string | null): Partial<ItemRow> | null {
   // Removing a recurring schedule would discard the Space's repeat rule.
   if (scheduledAt === null && item.repeat) return null;
+  // Re-sending the current schedule (an SP retry or echo) must not re-arm an
+  // already-delivered reminder or re-anchor its series: write it back as is.
+  const next = scheduledAt === null ? null : Date.parse(scheduledAt);
+  if ((item.remindAt?.getTime() ?? null) === next) return { remindAt: item.remindAt };
   const updates: Partial<ItemRow> = {
     remindAt: scheduledAt ? new Date(scheduledAt) : null,
     notifiedAt: null,
   };
   applyRepeatUpdate(updates, { remindAt: scheduledAt }, item);
   return updates;
+}
+
+// PATCH, DELETE and claim each broadcast over SSE; bound them per API token so
+// a leaked PAT or a runaway client loop can't flood a Space (cf. the in-app
+// item-update limit).
+function writeThrottled(c: Context<{ Variables: ApiTokenContext }>): boolean {
+  return !checkRateLimit(`integration-write:${c.get('apiTokenId')}`, 240, 60_000);
 }
 
 type IntegrationScope = {
@@ -411,6 +423,9 @@ integrationRoutes.patch('/tasks/:taskId', async (c) => {
   if (!isUuid(taskId)) {
     return c.json({ error: 'Task not found' }, 404);
   }
+  if (writeThrottled(c)) {
+    return c.json({ error: 'Too many requests, slow down a moment' }, 429);
+  }
 
   const body = await readJson(c);
   if (body === null) {
@@ -545,6 +560,9 @@ integrationRoutes.delete('/tasks/:taskId', async (c) => {
   const taskId = c.req.param('taskId');
   if (!isUuid(taskId)) {
     return c.json({ error: 'Task not found' }, 404);
+  }
+  if (writeThrottled(c)) {
+    return c.json({ error: 'Too many requests, slow down a moment' }, 429);
   }
 
   const scope = await loadIntegrationScope(emailLookup);
@@ -786,13 +804,14 @@ integrationRoutes.get('/claimable-tasks', async (c) => {
     return c.json({ tasks: [] });
   }
 
-  // Intersect (never replace) the requested project with the caller's scope, so
-  // a forged ?projectId can't probe a foreign Space. A non-UUID simply matches
-  // nothing here (JS string compare, never reaches the DB) → empty result.
+  // Intersect (never replace) the requested Space with the caller's scope, so
+  // a forged ?projectId can't probe a foreign Space. Accepts an id OR slug, like
+  // every other Space-addressed endpoint (SP may store either).
   const projectIdParam = c.req.query('projectId');
   let projectIds = scope.projectIds;
   if (projectIdParam !== undefined) {
-    projectIds = scope.projectIds.filter((id) => id === projectIdParam);
+    const space = await findSpaceInScope(projectIdParam, scope);
+    projectIds = space ? [space.id] : [];
   }
   if (projectIds.length === 0) {
     return c.json({ tasks: [] });
@@ -834,6 +853,9 @@ integrationRoutes.post('/tasks/:taskId/claim', async (c) => {
   if (!isUuid(taskId)) {
     return c.json({ error: 'Task not found' }, 404);
   }
+  if (writeThrottled(c)) {
+    return c.json({ error: 'Too many requests, slow down a moment' }, 429);
+  }
 
   const scope = await loadIntegrationScope(emailLookup);
   if (scope.memberRows.length === 0) {
@@ -873,6 +895,10 @@ integrationRoutes.post('/tasks/:taskId/claim', async (c) => {
   if (item.assignedTo === member.id) {
     return c.json({ task: serializeSPTask(item, list, proj, appOrigin()) });
   }
+  // A finished task isn't in the pool either, so it isn't claimable by id.
+  if (item.checked) {
+    return c.json({ error: 'Task not found' }, 404);
+  }
 
   // Atomic claim: only succeeds if still unassigned, so two concurrent claims
   // resolve to exactly one winner (same conditional-update pattern as the
@@ -890,6 +916,7 @@ integrationRoutes.post('/tasks/:taskId/claim', async (c) => {
           eq(items.id, taskId),
           eq(items.projectId, item.projectId),
           isNull(items.assignedTo),
+          eq(items.checked, false),
           isNull(items.deletedAt),
         ),
       )

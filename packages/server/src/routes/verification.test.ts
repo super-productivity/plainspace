@@ -13,6 +13,7 @@ import { createApp } from '../app.js';
 import { db } from '../db/connection.js';
 import { emailVerifications, items, members } from '../db/schema.js';
 import { addItem, authedMember, createProject } from '../../test/helpers.js';
+import { sendVerificationCode } from '../services/email.js';
 
 const app = createApp();
 
@@ -97,10 +98,16 @@ describe('POST /api/projects/:slug/auth/verify', () => {
     // The caller gets its own (unmasked) email back in the current-user shape.
     const body = (await res.json()) as {
       member: { id: string; emailVerified: boolean; email: string | null };
+      token: string;
     };
     expect(body.member.id).toBe(guest.id);
     expect(body.member.emailVerified).toBe(true);
     expect(body.member.email).toBe(email);
+    // Session-fixation defense: every pre-verification session (including any
+    // copy of this token handed out via a #claim link) is revoked; only the
+    // fresh token returned here works.
+    expect((await authed(project.slug, body.token, env)).status).toBe(200);
+    expect((await authed(project.slug, token, env)).status).toBe(401);
 
     const [row] = await memberRows(guest.id);
     expect(row.emailVerified).toBe(true);
@@ -141,6 +148,25 @@ describe('POST /api/projects/:slug/auth/verify', () => {
       .from(emailVerifications)
       .where(eq(emailVerifications.memberId, guest.id));
     expect(pending.usedAt).toBeNull();
+  });
+});
+
+describe('POST /api/projects/:slug/auth/request-verification', () => {
+  it('refunds the throttles and drops the code when the email send fails', async () => {
+    const env = freshConnEnv();
+    const { project } = await createProject();
+    const { member: guest, token } = await authedMember(project.id);
+    const email = uniqueEmail();
+
+    vi.mocked(sendVerificationCode).mockRejectedValueOnce(new Error('SMTP send failed: EENVELOPE'));
+    const failed = await post(project.slug, 'request-verification', token, { email }, env);
+    expect(failed.status).toBe(500);
+    expect(
+      await db.select().from(emailVerifications).where(eq(emailVerifications.memberId, guest.id)),
+    ).toHaveLength(0);
+
+    // The retry isn't 429'd by the 2-minute per-email / per-member windows.
+    await requestCode(project.slug, token, email, guest.id, env);
   });
 });
 
@@ -259,7 +285,11 @@ describe('POST /api/projects/:slug/auth/connect-verified', () => {
     expect(body.member.id).toBe(guest.id);
     expect(body.member.emailVerified).toBe(true);
     expect(body.member.email).toBe(email);
-    expect(body.token).toBeUndefined(); // plain verify: no session rotation
+    // Session-fixation defense: verifying rotates the member's sessions, so
+    // any other holder of the old token (e.g. a #claim link) loses it.
+    expect(body.token).toBeTruthy();
+    expect((await authed(project.slug, body.token!, env)).status).toBe(200);
+    expect((await authed(project.slug, token, env)).status).toBe(401);
 
     const [row] = await memberRows(guest.id);
     expect(row.emailVerified).toBe(true);

@@ -22,12 +22,9 @@ const IV_BYTES = 12; // 96 bits is the AES-GCM standard
 const GCM_TAG_BYTES = 16;
 
 function decodeKey(name: string, raw: string): Buffer {
-  let buf: Buffer;
-  try {
-    buf = Buffer.from(raw, 'base64');
-  } catch {
-    throw new Error(`${name} is not valid base64`);
-  }
+  // Buffer.from never throws on bad base64 (it skips invalid characters), so
+  // the length check is the real validation.
+  const buf = Buffer.from(raw, 'base64');
   if (buf.length !== KEY_BYTES) {
     throw new Error(`${name} must decode to exactly ${KEY_BYTES} bytes (got ${buf.length})`);
   }
