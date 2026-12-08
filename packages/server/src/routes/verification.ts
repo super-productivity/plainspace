@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { eq, and, isNull, isNotNull, gt, desc, gte, lt, or } from 'drizzle-orm';
 import { db } from '../db/connection.js';
 import { members, emailVerifications } from '../db/schema.js';
-import { emailIndex, encryptedEmailFields } from '../lib/email-crypto.js';
+import { emailIndex, encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
 import { authMiddleware, type AuthContext } from '../middleware/auth.js';
 import { issueMemberToken, reissueMemberSessions } from '../lib/member-tokens.js';
 import type { ProjectContext } from '../middleware/project.js';
@@ -108,7 +108,7 @@ verificationRoutes.post('/request-verification', authMiddleware, async (c) => {
   await db.insert(emailVerifications).values({
     memberId: member.id,
     ...encryptedEmailFields(email),
-    code,
+    codeHash: hashCode(code),
     expiresAt,
   });
 
@@ -190,7 +190,7 @@ verificationRoutes.post('/verify', authMiddleware, async (c) => {
     const verification = await tx.query.emailVerifications.findFirst({
       where: and(
         eq(emailVerifications.memberId, member.id),
-        eq(emailVerifications.code, code),
+        eq(emailVerifications.codeHash, hashCode(code)),
         isNull(emailVerifications.usedAt),
         gt(emailVerifications.expiresAt, new Date()),
       ),
@@ -332,7 +332,7 @@ verificationRoutes.post('/verify-merge', authMiddleware, async (c) => {
     const verification = await tx.query.emailVerifications.findFirst({
       where: and(
         eq(emailVerifications.memberId, member.id),
-        eq(emailVerifications.code, code),
+        eq(emailVerifications.codeHash, hashCode(code)),
         isNull(emailVerifications.usedAt),
         gt(emailVerifications.expiresAt, new Date()),
       ),

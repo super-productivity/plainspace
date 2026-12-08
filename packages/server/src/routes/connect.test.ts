@@ -5,7 +5,7 @@ import { API_TOKEN_PREFIX, TOS_VERSION } from '@plainspace/shared';
 import { createApp } from '../app.js';
 import { db } from '../db/connection.js';
 import { apiTokens, creationVerifications, members } from '../db/schema.js';
-import { emailIndex, encryptedEmailFields } from '../lib/email-crypto.js';
+import { emailIndex, encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
 import { hashToken } from '../lib/crypto.js';
 import { CODE_EXPIRY_MS } from '../lib/email-codes.js';
 import { addMember, createProject } from '../../test/helpers.js';
@@ -45,7 +45,7 @@ function uniqueEmail(): string {
 async function plantCode(email: string, code = '123456'): Promise<string> {
   await db.insert(creationVerifications).values({
     ...encryptedEmailFields(email),
-    code,
+    codeHash: hashCode(code),
     expiresAt: new Date(Date.now() + CODE_EXPIRY_MS),
   });
   return code;

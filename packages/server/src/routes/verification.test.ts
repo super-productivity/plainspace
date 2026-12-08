@@ -13,7 +13,7 @@ import postgres from 'postgres';
 import { createApp } from '../app.js';
 import { db } from '../db/connection.js';
 import { emailVerifications, items, members } from '../db/schema.js';
-import { encryptedEmailFields } from '../lib/email-crypto.js';
+import { encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
 import { addItem, authedMember, createProject } from '../../test/helpers.js';
 import { sendVerificationCode } from '../services/email.js';
 
@@ -63,8 +63,8 @@ async function authed(slug: string, token: string, env: ConnEnv): Promise<Respon
   );
 }
 
-// devCode is dev-only (test mode doesn't echo it), so read the emailed code
-// straight from the DB like auth.test.ts does for login codes.
+// devCode is dev-only (test mode doesn't echo it), and the DB only holds the
+// code's hash, so read the plaintext from the stubbed send.
 async function requestCode(
   slug: string,
   token: string,
@@ -78,8 +78,9 @@ async function requestCode(
     .select()
     .from(emailVerifications)
     .where(eq(emailVerifications.memberId, memberId));
-  expect(pending.code).toMatch(/^\d{6}$/);
-  return pending.code;
+  const code = vi.mocked(sendVerificationCode).mock.lastCall![1];
+  expect(pending.codeHash).toBe(hashCode(code));
+  return code;
 }
 
 async function memberRows(memberId: string) {
