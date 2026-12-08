@@ -75,9 +75,11 @@ export default function AddPanelButton(props: AddPanelButtonProps) {
   }
 
   function selectType(type: PanelType) {
+    // Clear before rendering: setPanelType mounts the rows synchronously and
+    // their ref callbacks run then (and never again -- `<Index>` keeps nodes).
+    optionRefs.length = 0;
     setPanelType(type);
     setError('');
-    optionRefs.length = 0;
   }
 
   // Back to the chooser. Field values are kept so a peek back doesn't lose work.
@@ -127,13 +129,11 @@ export default function AddPanelButton(props: AddPanelButtonProps) {
   function removeRow(idx: number) {
     if (rows().length <= minRows()) return;
     setRows(rows().filter((_, i) => i !== idx));
-    // Keep refs in lockstep with rendered rows -- otherwise the focus target
-    // below points at a detached input.
-    optionRefs.splice(idx, 1);
-    requestAnimationFrame(() => {
-      const next = optionRefs[idx] ?? optionRefs[optionRefs.length - 1];
-      next?.focus();
-    });
+    // `<Index>` keeps nodes by position: removing a row shifts the values up
+    // and unmounts the LAST input, so only the tail ref goes stale. The input
+    // now at `idx` holds the next row's value (or clamp to the new last row).
+    optionRefs.length = rows().length;
+    requestAnimationFrame(() => optionRefs[Math.min(idx, optionRefs.length - 1)]?.focus());
   }
 
   async function handleSubmit(e: Event) {
