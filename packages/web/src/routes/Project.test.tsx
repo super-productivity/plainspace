@@ -25,7 +25,7 @@ const { api, navigate, addToast, hasIdentity, identity } = vi.hoisted(() => ({
   addToast: vi.fn(),
   hasIdentity: vi.fn(() => true),
   identity: {
-    getMemberId: vi.fn<(slug: string) => string | null>(),
+    getToken: vi.fn<(slug: string) => string | null>(),
     getPlainspaceEmail: vi.fn<() => string>(),
     parseClaim: vi.fn<(hash: string) => { token: string; memberId: string } | null>(),
     parseLoginLink: vi.fn<(hash: string) => { email: string; code: string } | null>(),
@@ -236,7 +236,7 @@ beforeEach(() => {
   for (const mock of Object.values(api)) mock.mockReset();
   resetState();
   hasIdentity.mockReturnValue(true);
-  identity.getMemberId.mockReturnValue(null);
+  identity.getToken.mockReturnValue(null);
   identity.getPlainspaceEmail.mockReturnValue('');
   identity.parseClaim.mockReturnValue(null);
   identity.parseLoginLink.mockReturnValue(null);
@@ -429,26 +429,30 @@ describe('Project page structure', () => {
 
 describe('Project hand-off links', () => {
   it('adopts a claim link when this device has no identity for the Space', () => {
+    hasIdentity.mockReturnValueOnce(false);
     identity.parseClaim.mockReturnValue({ token: 'tok', memberId: 'member-1' });
     render(() => <Project />);
 
     expect(identity.saveIdentity).toHaveBeenCalledWith('weekend', 'tok', 'member-1');
   });
 
-  it('adopts a claim link for the member already signed in here', () => {
-    identity.getMemberId.mockReturnValue('member-1');
-    identity.parseClaim.mockReturnValue({ token: 'tok', memberId: 'member-1' });
-    render(() => <Project />);
-
-    expect(identity.saveIdentity).toHaveBeenCalledWith('weekend', 'tok', 'member-1');
-  });
-
-  it('does not let a claim link replace a different member’s identity', () => {
-    identity.getMemberId.mockReturnValue('member-1');
-    identity.parseClaim.mockReturnValue({ token: 'planted', memberId: 'intruder' });
+  it('does not let a claim link replace this device’s session, even for the same member id', () => {
+    // The link's memberId is attacker-chosen: a co-member can name ours.
+    identity.getToken.mockReturnValue('mine');
+    identity.parseClaim.mockReturnValue({ token: 'planted', memberId: 'member-1' });
     render(() => <Project />);
 
     expect(identity.saveIdentity).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(expect.stringContaining('already signed in'));
+  });
+
+  it('ignores a claim link for the session already stored here', () => {
+    identity.getToken.mockReturnValue('tok');
+    identity.parseClaim.mockReturnValue({ token: 'tok', memberId: 'member-1' });
+    render(() => <Project />);
+
+    expect(identity.saveIdentity).not.toHaveBeenCalled();
+    expect(addToast).not.toHaveBeenCalled();
   });
 
   it('redeems a login link without repointing a device account saved for another email', async () => {

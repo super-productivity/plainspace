@@ -501,7 +501,11 @@ export default function MemberList(props: MemberListProps) {
         onToggle={() => setAdvancedOpen((open) => !open)}
         testId="advanced"
       >
-        <DeviceLink slug={props.slug} myId={props.myId} />
+        <DeviceLink
+          slug={props.slug}
+          myId={props.myId}
+          emailVerified={me()?.emailVerified ?? false}
+        />
         <ApiTokens slug={props.slug} emailVerified={me()?.emailVerified ?? false} />
       </DisclosureSection>
 

@@ -190,6 +190,22 @@ describe('unauthorized recovery', () => {
     expect(state.connected).toBe(false);
   });
 
+  it('retries instead of signing out when the token was rotated meanwhile', async () => {
+    seedIdentity('tok-old');
+    fetchMock.mockImplementationOnce(async () => {
+      // Verifying (here or in another tab) stored a fresh token mid-request.
+      seedIdentity('tok-new');
+      return { status: 401, ok: false, body: null } as unknown as Response;
+    });
+    connectSSE(SLUG);
+    await flush();
+    expect(locationReplace).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(IDENTITY_KEY)).toContain('tok-new');
+  });
+
   it('lands in recover mode when a plainspace email is saved', async () => {
     seedIdentity();
     localStorage.setItem('spaces:plainspaceEmail', 'jo@example.com');
@@ -257,12 +273,13 @@ describe('stream eviction', () => {
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
   });
 
-  it('does not auto-reconnect an evicted stream, then resyncs once the tab is visible again', async () => {
+  it('a hidden evicted tab reconnects (and resyncs) only once it is visible again', async () => {
     seedIdentity();
     const onReconnect = vi.fn();
     connectSSE(SLUG, onReconnect);
     await flush();
 
+    setVisibility('hidden');
     streams[0].emit('event: stream.evicted\ndata: {}\n\n');
     streams[0].fail(); // server closes the evicted stream
     await flush();
@@ -270,10 +287,6 @@ describe('stream eviction', () => {
 
     // No backoff reconnect: that would evict the member's newer stream in turn.
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-
-    setVisibility('hidden');
-    await flush();
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     setVisibility('visible');
@@ -289,10 +302,27 @@ describe('stream eviction', () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it('a visible evicted tab retries at the slowest backoff instead of hanging', async () => {
+    seedIdentity();
+    connectSSE(SLUG);
+    await flush();
+
+    streams[0].emit('event: stream.evicted\ndata: {}\n\n');
+    streams[0].fail();
+    await flush();
+    expect(state.connected).toBe(false);
+
+    await vi.advanceTimersByTimeAsync(14_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
   it('drops the visibility listener on teardown', async () => {
     seedIdentity();
     connectSSE(SLUG);
     await flush();
+    setVisibility('hidden');
     streams[0].emit('event: stream.evicted\ndata: {}\n\n');
     streams[0].fail();
     await flush();

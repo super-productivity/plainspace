@@ -3,8 +3,8 @@ import { A, useParams, useNavigate } from '@solidjs/router';
 import { api, ApiError } from '../lib/api';
 import { useDocumentTitle } from '../lib/document-title';
 import {
-  getMemberId,
   getPlainspaceEmail,
+  getToken,
   hasIdentity,
   savePlainspaceEmail,
   saveVerifiedWitnessSlug,
@@ -19,6 +19,7 @@ import { createMemberId } from '../lib/member-identity';
 import { byPosition } from '../lib/reorder';
 import { connectSSE, disconnectSSE, handleUnauthorized } from '../lib/sse';
 import { deleteItemWithUndo } from '../lib/delete-item';
+import { addToast } from '../lib/toast';
 import {
   state,
   setProjectData,
@@ -286,14 +287,17 @@ export default function Project() {
     // /{slug}#claim=<token>.<memberId>. The token rides in the URL fragment
     // (not the query) so it never reaches the server's access logs and is
     // never sent as a Referer. Persist the identity and strip the fragment.
-    // Only into an empty slot (or the same member's): a crafted link must not
-    // silently swap this device's identity for someone else's.
+    // Only into an empty slot: the link's memberId is unverified, so a crafted
+    // link must not swap this device's session for someone else's.
     const claim = parseClaim(window.location.hash);
     if (claim) {
       const url = new URL(window.location.href);
       window.history.replaceState(null, '', url.pathname + url.search);
-      const existing = getMemberId(slug);
-      if (!existing || existing === claim.memberId) saveIdentity(slug, claim.token, claim.memberId);
+      if (!hasIdentity(slug)) saveIdentity(slug, claim.token, claim.memberId);
+      else if (getToken(slug) !== claim.token)
+        addToast(
+          'This device is already signed in to this Space. Sign out first to use that link.',
+        );
     }
 
     // "Open your Spaces by email" magic recovery link: /{slug}#login=<code>.<email>.

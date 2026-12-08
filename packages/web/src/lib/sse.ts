@@ -47,9 +47,8 @@ let onReconnect: (() => void) | null = null;
 // legal terms, which the consumer's own load flow gates on.
 let onTermsRequired: (() => void) | null = null;
 // Set by `stream.evicted`: the server is closing this stream because the same
-// member opened a newer one past its per-member cap. Auto-reconnecting would
-// evict that newer stream in turn (forever, across 4+ tabs/devices), so this
-// tab reconnects only once it is looked at again.
+// member opened a newer one past its per-member cap. Reconnecting promptly
+// would evict that newer stream in turn (forever, across 4+ tabs/devices).
 let evicted = false;
 // The server pings every SSE_KEEPALIVE_MS. Silence well past that means a
 // half-open connection (mobile sleep, NAT timeout) that would otherwise show
@@ -262,7 +261,10 @@ function openStream(slug: string): void {
     // without replacing, so it falls through to a reconnect).
     if (streamAbort !== controller) return;
     if (err instanceof FatalStatusError) {
-      if (err.status === 401) handleUnauthorized(slug);
+      // A 401 for a token that was rotated meanwhile (email verified here or in
+      // another tab) is no sign-out: retry with the stored one.
+      if (err.status === 401 && getToken(slug) !== token) scheduleReconnect(slug);
+      else if (err.status === 401) handleUnauthorized(slug);
       else if (err.status === 404) leaveDeletedSpace(slug);
       else {
         setConnected(false);
@@ -271,9 +273,14 @@ function openStream(slug: string): void {
       return;
     }
     if (evicted) {
-      setConnected(false);
-      document.addEventListener('visibilitychange', resumeAfterEviction);
-      return;
+      // A hidden tab waits until it's looked at; a visible one retries at the
+      // slowest backoff, so only 4+ visible streams can evict each other.
+      if (document.visibilityState === 'hidden') {
+        setConnected(false);
+        document.addEventListener('visibilitychange', resumeAfterEviction);
+        return;
+      }
+      reconnectAttempts = Math.max(reconnectAttempts, 5);
     }
     scheduleReconnect(slug);
   });
