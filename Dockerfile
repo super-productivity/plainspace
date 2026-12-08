@@ -57,9 +57,10 @@ COPY --from=builder /app/packages/web/dist packages/web/dist
 
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
+# The app only reads /app, so it stays root-owned: the runtime user can't
+# modify its own code or node_modules, and no `chown -R` layer duplicates them.
 RUN chmod +x /usr/local/bin/entrypoint.sh && \
-    addgroup -S app && adduser -S app -G app && \
-    chown -R app:app /app
+    addgroup -S app && adduser -S app -G app
 
 USER app
 

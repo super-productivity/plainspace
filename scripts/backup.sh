@@ -1,5 +1,5 @@
 #!/bin/bash
-# Backup Postgres + uploads to $BACKUP_DIR (default ./backups), encrypted with
+# Backup Postgres to $BACKUP_DIR (default ./backups), encrypted with
 # GPG (AES-256, symmetric). Retains the last $RETAIN_DAYS (default 30).
 #
 # One-time host setup. The passphrase must be readable by the non-root,
