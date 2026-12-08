@@ -717,23 +717,26 @@ describe('ListCard drag and drop', () => {
     target.setAttribute('data-list-id', 'list-2');
     target.innerHTML = '<div data-item-id="j1"></div>';
     document.body.appendChild(target);
-    const node = row('i2');
-    target.insertBefore(node, target.firstChild); // dropped above j1
+    try {
+      const node = row('i2');
+      target.insertBefore(node, target.firstChild); // dropped above j1
 
-    onEnd({ item: node, from: container, to: target, oldIndex: 1, newIndex: 0 });
+      onEnd({ item: node, from: container, to: target, oldIndex: 1, newIndex: 0 });
 
-    expect(api.updateItem).toHaveBeenCalledWith(
-      'dnd-cross',
-      'i2',
-      { listId: 'list-2', position: 2000 },
-      expect.any(AbortSignal),
-    );
-    // The node went back to its source slot: Solid, not Sortable, owns both
-    // lists' DOM. (This harness renders every row regardless of listId, so the
-    // source keeps showing i2 — exactly once.)
-    expect(target.querySelector('[data-item-id="i2"]')).toBeNull();
-    expect(order()).toEqual(['i1', 'i2', 'i3']);
-    target.remove();
+      expect(api.updateItem).toHaveBeenCalledWith(
+        'dnd-cross',
+        'i2',
+        { listId: 'list-2', position: 2000 },
+        expect.any(AbortSignal),
+      );
+      // The node went back to its source slot: Solid, not Sortable, owns both
+      // lists' DOM. (This harness renders every row regardless of listId, so the
+      // source keeps showing i2 — exactly once.)
+      expect(target.querySelector('[data-item-id="i2"]')).toBeNull();
+      expect(order()).toEqual(['i1', 'i2', 'i3']);
+    } finally {
+      target.remove();
+    }
   });
 
   it('ignores a drop back onto the same slot and a node Solid already detached', () => {

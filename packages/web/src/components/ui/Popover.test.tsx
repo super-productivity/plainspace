@@ -53,13 +53,13 @@ describe('Popover', () => {
 
   it('flips above the anchor when it would run past the bottom edge', () => {
     vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(200);
-    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(100);
+    vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(60);
     try {
       const bottom = window.innerHeight - 10;
       const { pop } = setup({ anchorRect: { top: bottom - 20, bottom, left: 50, right: 150 } });
       expect(pop()!.style.top).toBe(`${bottom - 20 - 4 - 200}px`);
-      // align=end: right edge of the popover lines up with the anchor's right.
-      expect(pop()!.style.left).toBe('50px');
+      // align=end: the 60px popover's right edge lines up with the anchor's (150).
+      expect(pop()!.style.left).toBe('90px');
     } finally {
       vi.restoreAllMocks();
     }

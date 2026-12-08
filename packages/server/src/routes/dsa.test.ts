@@ -78,10 +78,12 @@ describe('POST /api/dsa/notice', () => {
   it('keeps the notice when operator mail fails', async () => {
     sendDsaNoticeToOperator.mockRejectedValue(new Error('SMTP send failed'));
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    expect((await post(valid)).status).toBe(201);
-    expect(await db.select().from(dsaNotices)).toHaveLength(1);
-    errorSpy.mockRestore();
+    try {
+      expect((await post(valid)).status).toBe(201);
+      expect(await db.select().from(dsaNotices)).toHaveLength(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('rate-limits well-formed notices per IP, without counting invalid ones', async () => {

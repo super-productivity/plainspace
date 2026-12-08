@@ -8,9 +8,11 @@ import { authedMember, createProject } from '../../test/helpers.js';
 
 const app = createApp();
 
+// createProject() may already seed the Space's single scratchpad.
 async function padFor(projectId: string): Promise<string> {
-  const [pad] = await db.insert(scratchpads).values({ projectId }).returning();
-  return pad.id;
+  await db.insert(scratchpads).values({ projectId }).onConflictDoNothing();
+  const pad = await db.query.scratchpads.findFirst({ where: eq(scratchpads.projectId, projectId) });
+  return pad!.id;
 }
 
 function send(slug: string, token: string, path: string, method: string, body: unknown) {

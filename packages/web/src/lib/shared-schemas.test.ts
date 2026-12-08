@@ -4,7 +4,9 @@ import {
   CreateProjectSchema,
   DsaNoticeSchema,
   MAX_ITEM_POSITION,
+  MAX_POLL_OPTIONS,
   MAX_PROJECT_NAME_LENGTH,
+  MAX_TIMESLOT_SLOTS,
   PushSubscriptionSchema,
   RepeatRuleInputSchema,
   ReorderItemsSchema,
@@ -145,10 +147,18 @@ describe('CreatePanelSchema', () => {
     expect(ok(CreatePanelSchema, { type: 'poll', question: 'Q', options: ['a', 'b'] })).toBe(true);
     expect(ok(CreatePanelSchema, { type: 'poll', question: 'Q', options: ['a'] })).toBe(false);
     expect(
-      ok(CreatePanelSchema, { type: 'poll', question: 'Q', options: Array(11).fill('o') }),
+      ok(CreatePanelSchema, {
+        type: 'poll',
+        question: 'Q',
+        options: Array(MAX_POLL_OPTIONS + 1).fill('o'),
+      }),
     ).toBe(false);
     expect(
-      ok(CreatePanelSchema, { type: 'timeslot', title: 'T', slots: Array(16).fill('s') }),
+      ok(CreatePanelSchema, {
+        type: 'timeslot',
+        title: 'T',
+        slots: Array(MAX_TIMESLOT_SLOTS + 1).fill('s'),
+      }),
     ).toBe(false);
     expect(ok(CreatePanelSchema, { type: 'checklist', title: 'C' })).toBe(true);
     expect(ok(CreatePanelSchema, { type: 'checklist', title: 'C', id: UUID })).toBe(false);

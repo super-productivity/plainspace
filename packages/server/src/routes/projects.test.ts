@@ -119,7 +119,7 @@ describe('GET /api/projects/:slug — full load', () => {
       'Ann',
       'Bob',
     ]);
-    // Lazily-created scratchpad is present; attachments stay disabled.
+    // The Space's scratchpad is present; attachments stay disabled.
     expect(body.scratchpad).toMatchObject({ projectId: project.id, content: '' });
     expect(body.attachments).toEqual([]);
     // Panels arrive in creation order with their per-type content.

@@ -382,6 +382,13 @@ describe('verify / verify-merge attempt caps', () => {
     });
   }
 
+  // A fresh code for a NEW email, so the final attempt's per-email bucket is
+  // untouched and only the member bucket can refuse it.
+  async function replantFresh(memberId: string): Promise<void> {
+    await db.delete(emailVerifications).where(eq(emailVerifications.memberId, memberId));
+    await plantCode(memberId, uniqueEmail());
+  }
+
   it('/verify refuses even the right code after 6 wrong guesses by one member', async () => {
     const { project } = await createProject();
     const { member, token } = await authedMember(project.id);
@@ -392,6 +399,7 @@ describe('verify / verify-merge attempt caps', () => {
         (await post(project.slug, 'verify', token, { code: '000000' }, freshConnEnv())).status,
       ).toBe(400);
     }
+    await replantFresh(member.id);
     const res = await post(project.slug, 'verify', token, { code: '123456' }, freshConnEnv());
     expect(res.status).toBe(429);
     expect((await memberRows(member.id))[0].emailVerified).toBe(false);
@@ -406,6 +414,7 @@ describe('verify / verify-merge attempt caps', () => {
       await post(project.slug, 'verify', token, { code: '000000' }, freshConnEnv());
       await post(project.slug, 'verify-merge', token, { code: '000000' }, freshConnEnv());
     }
+    await replantFresh(member.id);
     const res = await post(project.slug, 'verify-merge', token, { code: '123456' }, freshConnEnv());
     expect(res.status).toBe(429);
   });

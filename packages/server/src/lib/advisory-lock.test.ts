@@ -16,18 +16,19 @@ describe('withAdvisoryLock', () => {
       await held;
     });
     await started;
+    try {
+      const second = vi.fn(async () => {});
+      await withAdvisoryLock(KEY, second);
+      expect(second).not.toHaveBeenCalled();
 
-    const second = vi.fn(async () => {});
-    await withAdvisoryLock(KEY, second);
-    expect(second).not.toHaveBeenCalled();
-
-    // A different key is not blocked.
-    const other = vi.fn(async () => {});
-    await withAdvisoryLock(KEY + 1, other);
-    expect(other).toHaveBeenCalledOnce();
-
-    release();
-    await first;
+      // A different key is not blocked.
+      const other = vi.fn(async () => {});
+      await withAdvisoryLock(KEY + 1, other);
+      expect(other).toHaveBeenCalledOnce();
+    } finally {
+      release();
+      await first;
+    }
     const third = vi.fn(async () => {});
     await withAdvisoryLock(KEY, third);
     expect(third).toHaveBeenCalledOnce();
