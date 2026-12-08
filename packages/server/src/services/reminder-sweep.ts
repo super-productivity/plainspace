@@ -3,7 +3,7 @@ import webpush, { WebPushError } from 'web-push';
 import { db } from '../db/connection.js';
 import { items, members, projects, pushSubscriptions } from '../db/schema.js';
 import { serializeItem } from '../lib/serialize.js';
-import { nextOccurrence, startOfDayInTz } from '../lib/next-occurrence.js';
+import { startOfDayInTz } from '../lib/next-occurrence.js';
 import { sseManager } from './sse-manager.js';
 import { decryptStoredEmail } from '../lib/email-crypto.js';
 import { sendReminderEmail } from './email.js';
@@ -222,9 +222,7 @@ async function clearNotified(item: ItemRow): Promise<ItemRow | null> {
 // (and is naturally skipped if the user re-checks the task, which advances
 // remind_at past today's occurrence — see items PATCH).
 //
-// Keyed on `remind_at` (the next-occurrence pointer), guarded by an isOccurrence
-// check so a remind_at outside the occurrence set (e.g. a row left over from the
-// old jittered-retry scheme) can't reopen an item the user checked off that day. Compare-and-set on
+// Keyed on `remind_at` (the next-occurrence pointer). Compare-and-set on
 // `checked = true` so a concurrent uncheck isn't clobbered.
 async function reopenDueRecurringItems(now: Date): Promise<void> {
   const candidates = await db.query.items.findMany({
@@ -237,13 +235,9 @@ async function reopenDueRecurringItems(now: Date): Promise<void> {
       isNull(items.deletedAt),
     ),
   });
-  const due = candidates.filter((row) => {
-    const rule = row.repeat!;
-    const remindAt = row.remindAt!;
-    const isOccurrence =
-      nextOccurrence(rule, new Date(remindAt.getTime() - 1)).getTime() === remindAt.getTime();
-    return isOccurrence && startOfDayInTz(remindAt, rule.tz).getTime() <= now.getTime();
-  });
+  const due = candidates.filter(
+    (row) => startOfDayInTz(row.remindAt!, row.repeat!.tz).getTime() <= now.getTime(),
+  );
   await Promise.allSettled(
     due.map(async (row) => {
       const updates: Partial<typeof items.$inferInsert> = { checked: false, checkedBy: null };
