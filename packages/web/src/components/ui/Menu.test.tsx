@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createSignal } from 'solid-js';
 import { fireEvent, render, screen } from '@solidjs/testing-library';
 import Menu from './Menu';
 
@@ -52,5 +53,34 @@ describe('Menu keyboard behaviour', () => {
 
     expect(first.getAttribute('tabindex')).toBe('-1');
     expect(screen.getByTestId('menu-second').getAttribute('tabindex')).toBe('-1');
+  });
+
+  // Callers build fresh item objects on every read, so any reactive change
+  // (a collaborator's edit) hands the menu new objects. The focused item must
+  // survive that instead of being remounted and dropping focus to <body>.
+  it('keeps focus on the active item when the items are rebuilt', async () => {
+    const [label, setLabel] = createSignal('Second');
+    render(() => (
+      <Menu
+        label="Row actions"
+        triggerTestId="menu-trigger"
+        items={[
+          { label: 'First', onSelect: () => {}, testId: 'menu-first' },
+          { label: label(), onSelect: () => {}, testId: 'menu-second' },
+        ]}
+      />
+    ));
+    fireEvent.click(screen.getByTestId('menu-trigger'));
+    const first = await screen.findByTestId('menu-first');
+    await vi.waitFor(() => expect(document.activeElement).toBe(first));
+    fireEvent.keyDown(first, { key: 'ArrowDown' });
+    const second = screen.getByTestId('menu-second');
+    expect(document.activeElement).toBe(second);
+
+    setLabel('Second (renamed)');
+
+    expect(second.textContent).toBe('Second (renamed)');
+    expect(screen.getByTestId('menu-second')).toBe(second);
+    expect(document.activeElement).toBe(second);
   });
 });
