@@ -218,6 +218,13 @@
       "when": 1788825600000,
       "tag": "0030_member_fk_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1788912000000,
+      "tag": "0031_hash_email_codes",
+      "breakpoints": true
     }
   ]
 }

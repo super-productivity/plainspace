@@ -116,6 +116,15 @@ export function emailIndex(email: string): Buffer {
   return createHmac('sha256', index).update(normalizeEmail(email), 'utf8').digest();
 }
 
+// Emailed 6-digit codes are stored only as this keyed HMAC, like session tokens
+// are stored hashed, so a DB snapshot doesn't expose live codes. Keyed (not a
+// bare SHA-256) because 10^6 codes are trivially brute-forced offline. Reuses the
+// index key with a prefix for domain separation from the email blind index.
+export function hashCode(code: string): string {
+  const { index } = loadKeys();
+  return createHmac('sha256', index).update(`code:${code}`, 'utf8').digest('hex');
+}
+
 // Shape callers spread into Drizzle `.values({ ...encryptedEmailFields(x) })`
 // and `.set({ ...encryptedEmailFields(x) })` instead of repeating three keys.
 export function encryptedEmailFields(plain: string): {

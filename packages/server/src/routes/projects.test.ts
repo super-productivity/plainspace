@@ -4,7 +4,7 @@ import { TOS_VERSION, type PanelView } from '@plainspace/shared';
 import { createApp } from '../app.js';
 import { db } from '../db/connection.js';
 import { creationVerifications } from '../db/schema.js';
-import { encryptedEmailFields } from '../lib/email-crypto.js';
+import { encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
 import { addItem, addMember, authedMember, createProject } from '../../test/helpers.js';
 
 const app = createApp();
@@ -36,7 +36,7 @@ async function create(email: string, code: string): Promise<Response> {
 async function plantCode(email: string, code: string): Promise<void> {
   await db.insert(creationVerifications).values({
     ...encryptedEmailFields(email),
-    code,
+    codeHash: hashCode(code),
     expiresAt: new Date(Date.now() + 10 * 60 * 1000),
   });
 }

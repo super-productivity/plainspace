@@ -3,7 +3,7 @@ import { eq, ne, and, isNull, isNotNull, gt, lt, or } from 'drizzle-orm';
 import { db } from '../db/connection.js';
 import { members, loginVerifications, projects } from '../db/schema.js';
 import { TOS_VERSION } from '@plainspace/shared';
-import { emailIndex, encryptedEmailFields } from '../lib/email-crypto.js';
+import { emailIndex, encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
 import { authMiddleware, type AuthContext } from '../middleware/auth.js';
 import { issueMemberToken, revokeMemberToken } from '../lib/member-tokens.js';
 import type { ProjectContext } from '../middleware/project.js';
@@ -11,7 +11,12 @@ import { serializeMember, serializeProject } from '../lib/serialize.js';
 import { sseManager } from '../services/sse-manager.js';
 import { sendVerificationCode } from '../services/email.js';
 import { readJson } from '../lib/json.js';
-import { checkRateLimit, getClientIp, rateLimitEmailKey } from '../lib/rate-limit.js';
+import {
+  checkRateLimit,
+  getClientIp,
+  rateLimitEmailKey,
+  releaseRateLimit,
+} from '../lib/rate-limit.js';
 import {
   CODE_EXPIRY_MS,
   CODE_REQUEST_WINDOW_MS,
@@ -81,14 +86,12 @@ authRoutes.post('/request-login-code', async (c) => {
   });
 
   let issuedCode: string | null = null;
+  const emailKey = `login-code-email:${rateLimitEmailKey(email)}`;
   // Per-email send limit, independent of IP and Space, so one email can't be
   // spammed from fresh IPs or many Spaces. Charged only where a code would go
   // out, so a stranger's Space can't burn the victim's budget. A limited
   // request gets the same generic reply, leaking nothing.
-  if (
-    member &&
-    checkRateLimit(`login-code-email:${rateLimitEmailKey(email)}`, 1, CODE_REQUEST_WINDOW_MS)
-  ) {
+  if (member && checkRateLimit(emailKey, 1, CODE_REQUEST_WINDOW_MS)) {
     issuedCode = generateCode();
     const expiresAt = new Date(Date.now() + CODE_EXPIRY_MS);
 
@@ -106,7 +109,7 @@ authRoutes.post('/request-login-code', async (c) => {
     await db.insert(loginVerifications).values({
       projectId: project.id,
       ...encryptedEmailFields(email),
-      code: issuedCode,
+      codeHash: hashCode(issuedCode),
       expiresAt,
     });
 
@@ -118,8 +121,9 @@ authRoutes.post('/request-login-code', async (c) => {
     const codeForSend = issuedCode;
     void sendVerificationCode(email, codeForSend, project.name, project.slug).catch(async (err) => {
       console.error('Failed to send login code', { projectId: project.id, err });
-      // Drop the row so the user isn't locked out for the rate-limit window
-      // with a code they never received. Best-effort.
+      // Drop the row and refund the per-email slot so the user isn't locked
+      // out for the rate-limit window with a code they never received.
+      releaseRateLimit(emailKey);
       await db
         .delete(loginVerifications)
         .where(
@@ -193,7 +197,7 @@ authRoutes.post('/verify-login-code', async (c) => {
       where: and(
         eq(loginVerifications.projectId, project.id),
         eq(loginVerifications.emailLookup, lookup),
-        eq(loginVerifications.code, code),
+        eq(loginVerifications.codeHash, hashCode(code)),
         isNull(loginVerifications.usedAt),
         gt(loginVerifications.expiresAt, new Date()),
       ),

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/connection.js';
 import { creationVerifications, dsaNotices, members, projects } from '../db/schema.js';
-import { encryptedEmailFields } from '../lib/email-crypto.js';
+import { encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
 import { addMember, createProject } from '../../test/helpers.js';
 
 const script = fileURLToPath(new URL('./erase-email.ts', import.meta.url));
@@ -32,7 +32,7 @@ async function seed() {
   const email = encryptedEmailFields(EMAIL);
   await db
     .insert(creationVerifications)
-    .values({ ...email, code: '123456', expiresAt: new Date(Date.now() + 60_000) });
+    .values({ ...email, codeHash: hashCode('123456'), expiresAt: new Date(Date.now() + 60_000) });
   await db.insert(dsaNotices).values({
     contentLocation: 'x',
     category: 'other',

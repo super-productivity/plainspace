@@ -12,7 +12,7 @@ import {
   loginVerifications,
   memberTokens,
 } from '../db/schema.js';
-import { encryptedEmailFields } from '../lib/email-crypto.js';
+import { encryptedEmailFields, hashCode } from '../lib/email-crypto.js';
 import { runRetentionSweep } from './retention.js';
 import { addItem, addMember, createProject } from '../../test/helpers.js';
 
@@ -139,7 +139,7 @@ describe('runRetentionSweep', () => {
     );
     const codes = states.map((st) => ({
       ...email,
-      code: '123456',
+      codeHash: hashCode('123456'),
       expiresAt: st.expiresAt,
       usedAt: st.used,
     }));
