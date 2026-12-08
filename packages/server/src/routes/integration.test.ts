@@ -812,7 +812,11 @@ describe('GET /api/integration/tasks?updatedSince (polling)', () => {
     const { projectId, listId, memberId, token } = await setupSpace();
     await addItem(listId, projectId, { assignedTo: memberId });
     const [{ updatedAt }] = (await (await authGet('/api/integration/tasks', token)).json()).tasks;
-    expect(await since(token, updatedAt)).toEqual({ tasks: [], removedTaskIds: [] });
+    expect(await since(token, updatedAt)).toEqual({
+      tasks: [],
+      removedTaskIds: [],
+      cursor: updatedAt,
+    });
   });
 
   it('stamps updatedAt at write time, not at transaction start', async () => {
@@ -825,6 +829,17 @@ describe('GET /api/integration/tasks?updatedSince (polling)', () => {
       const [row] = await tx.select().from(items).where(eq(items.id, item.id));
       expect(row.updatedAt.getTime() - new Date(start).getTime()).toBeGreaterThanOrEqual(50);
     });
+  });
+
+  it('a removal alone advances the cursor', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    const item = await addItem(listId, projectId, { assignedTo: memberId });
+    const cursor = new Date().toISOString();
+    await new Promise((r) => setTimeout(r, 5));
+    await patchTask(item.id, token, { assigneeId: null });
+    const body = await since(token, cursor);
+    expect(body).toMatchObject({ tasks: [], removedTaskIds: [item.id] });
+    expect(Date.parse(body.cursor)).toBeGreaterThan(Date.parse(cursor));
   });
 
   it('lists tasks deleted, released or handed on since the cursor in removedTaskIds', async () => {
@@ -848,6 +863,16 @@ describe('GET /api/integration/tasks?updatedSince (polling)', () => {
     expect(body.tasks.map((t: { id: string }) => t.id)).toEqual([kept.id]);
     expect([...body.removedTaskIds].sort()).toEqual([deleted.id, released.id, handed.id].sort());
     expect(body.removedTaskIds).not.toContain(untouched.id);
+
+    // The cursor covers removals too: polling with it returns nothing new.
+    const rows = await db.select().from(items).where(eq(items.projectId, projectId));
+    const newest = Math.max(...rows.map((r) => r.updatedAt.getTime()));
+    expect(body.cursor).toBe(new Date(newest).toISOString());
+    expect(await since(token, body.cursor)).toEqual({
+      tasks: [],
+      removedTaskIds: [],
+      cursor: body.cursor,
+    });
 
     // A full sync has no tombstones.
     const full = await (await authGet('/api/integration/tasks', token)).json();

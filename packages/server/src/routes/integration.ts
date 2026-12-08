@@ -13,7 +13,6 @@ import {
   isNull,
   isNotNull,
   inArray,
-  notInArray,
   asc,
   desc,
   count,
@@ -246,9 +245,10 @@ integrationRoutes.get('/me', async (c) => {
 // GET /api/integration/tasks - List all assigned tasks across projects.
 // Optional ?updatedSince=<ISO> returns only tasks changed since that instant
 // (high-water-mark polling); items.updated_at is bumped by a DB trigger. With
-// it, `removedTaskIds` lists tasks in the caller's Spaces that changed since
-// then and are no longer theirs (deleted, released or handed on). It can name
-// tasks the caller never held; clients ignore ids they don't know.
+// it, the response adds `removedTaskIds` (tasks in the caller's Spaces changed
+// since then that are no longer theirs: deleted, released or handed on; it can
+// name tasks the caller never held, so clients ignore ids they don't know) and
+// `cursor`, the newest change in either list, to send as the next updatedSince.
 integrationRoutes.get('/tasks', async (c) => {
   const emailLookup = c.get('apiTokenEmailLookup');
 
@@ -264,42 +264,43 @@ integrationRoutes.get('/tasks', async (c) => {
 
   const scope = await loadIntegrationScope(emailLookup);
   if (scope.memberRows.length === 0) {
-    return c.json(updatedSince ? { tasks: [], removedTaskIds: [] } : { tasks: [] });
+    return c.json(
+      updatedSince
+        ? { tasks: [], removedTaskIds: [], cursor: updatedSince.toISOString() }
+        : { tasks: [] },
+    );
   }
 
-  // Compare at the API's millisecond precision: updated_at holds microseconds,
+  // A delta reads every change in the caller's Spaces in one snapshot and
+  // splits it below, so a task released mid-poll lands in exactly one list. It
+  // compares at the API's millisecond precision: updated_at holds microseconds,
   // so the newest row would otherwise be re-sent on every poll.
-  const changedSince =
-    updatedSince &&
-    sql`date_trunc('milliseconds', ${items.updatedAt}) > ${updatedSince.toISOString()}::timestamptz`;
-  const assignedItemRows = await db.query.items.findMany({
-    where: and(
-      inArray(items.projectId, scope.projectIds),
-      inArray(items.assignedTo, scope.memberIds),
-      isNull(items.deletedAt),
-      changedSince,
-    ),
-  });
-  const tasks = await toSPTasks(
-    assignedItemRows.filter((item) => isAssignedToScopedMember(item, scope)),
-  );
-  if (!changedSince) return c.json({ tasks });
-
-  const removed = await db
-    .select({ id: items.id })
-    .from(items)
-    .where(
-      and(
-        inArray(items.projectId, scope.projectIds),
-        changedSince,
-        or(
-          isNotNull(items.deletedAt),
-          isNull(items.assignedTo),
-          notInArray(items.assignedTo, scope.memberIds),
+  const rows = await db.query.items.findMany({
+    where: updatedSince
+      ? and(
+          inArray(items.projectId, scope.projectIds),
+          sql`date_trunc('milliseconds', ${items.updatedAt}) > ${updatedSince.toISOString()}::timestamptz`,
+        )
+      : and(
+          inArray(items.projectId, scope.projectIds),
+          inArray(items.assignedTo, scope.memberIds),
+          isNull(items.deletedAt),
         ),
-      ),
-    );
-  return c.json({ tasks, removedTaskIds: removed.map((r) => r.id) });
+  });
+  const isMine = (item: ItemRow) => !item.deletedAt && isAssignedToScopedMember(item, scope);
+  const tasks = await toSPTasks(rows.filter(isMine));
+  if (!updatedSince) return c.json({ tasks });
+
+  // JS Dates hold milliseconds, matching the truncated comparison above.
+  const cursor = rows.reduce(
+    (max, r) => Math.max(max, r.updatedAt.getTime()),
+    updatedSince.getTime(),
+  );
+  return c.json({
+    tasks,
+    removedTaskIds: rows.filter((item) => !isMine(item)).map((item) => item.id),
+    cursor: new Date(cursor).toISOString(),
+  });
 });
 
 // POST /api/integration/tasks - Create a task in a bound Space. Symmetric with

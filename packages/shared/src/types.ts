@@ -384,6 +384,10 @@ export interface SPTasksResponse {
   // that are no longer theirs (deleted, released, handed on). May include ids
   // the caller never held.
   removedTaskIds?: string[];
+  // Only with `?updatedSince=`: the newest change in `tasks` or
+  // `removedTaskIds` (or the request's updatedSince when nothing changed), to
+  // send as the next updatedSince.
+  cursor?: string;
 }
 
 // Response of POST /api/integration/tasks/:taskId/claim.
