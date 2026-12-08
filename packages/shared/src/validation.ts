@@ -17,6 +17,11 @@ import {
   MAX_CHECKLIST_TITLE_LENGTH,
 } from './constants.js';
 
+// The app's CSP (script-src 'self', no 'unsafe-eval') blocks zod's JIT probe,
+// `Function('')`, which then logs a CSP violation on every page. Jitless
+// skips the probe; the JIT gain is irrelevant at these schema sizes.
+z.config({ jitless: true });
+
 export const CreateProjectSchema = z.object({
   name: z.string().trim().min(1).max(MAX_PROJECT_NAME_LENGTH),
   purpose: z.string().trim().max(MAX_PURPOSE_LENGTH).default(''),
