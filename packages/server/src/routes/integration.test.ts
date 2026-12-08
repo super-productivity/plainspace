@@ -1917,3 +1917,32 @@ describe('auth', () => {
     expect(res.status).toBe(401);
   });
 });
+
+describe('apiTokenMiddleware — revoked and expired PATs', () => {
+  it('401s a revoked PAT', async () => {
+    const { token } = await setupSpace();
+    expect((await authGet('/api/integration/tasks', token)).status).toBe(200);
+    await db
+      .update(apiTokens)
+      .set({ revokedAt: new Date() })
+      .where(eq(apiTokens.tokenHash, hashToken(token)));
+
+    expect((await authGet('/api/integration/tasks', token)).status).toBe(401);
+  });
+
+  it('401s an expired PAT', async () => {
+    const { token } = await setupSpace();
+    await db
+      .update(apiTokens)
+      .set({ expiresAt: new Date(Date.now() - 1000) })
+      .where(eq(apiTokens.tokenHash, hashToken(token)));
+
+    expect((await authGet('/api/integration/tasks', token)).status).toBe(401);
+  });
+
+  it('401s a member session token (wrong prefix) on the integration API', async () => {
+    const { project } = await createProject();
+    const { token } = await authedMember(project.id);
+    expect((await authGet('/api/integration/tasks', token)).status).toBe(401);
+  });
+});
