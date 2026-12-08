@@ -512,6 +512,83 @@ describe('POST /api/integration/tasks', () => {
   });
 });
 
+describe('POST /api/integration/tasks — Idempotency-Key', () => {
+  const postWithKey = (
+    token: string,
+    key: string,
+    body: unknown,
+    path = '/api/integration/tasks',
+  ) =>
+    app.request(path, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': key,
+      },
+      body: JSON.stringify(body),
+    });
+  const countItems = async (projectId: string) =>
+    (await db.select().from(items).where(eq(items.projectId, projectId))).length;
+
+  it('a retry with the same key replays the first 201 without creating a duplicate', async () => {
+    const { projectId, token } = await setupSpace();
+    const body = { spaceId: projectId, title: 'Once' };
+    const first = await postWithKey(token, 'k1', body);
+    const retry = await postWithKey(token, 'k1', body);
+    expect([first.status, retry.status]).toEqual([201, 201]);
+    expect(retry.headers.get('content-type')).toMatch(/application\/json/);
+    const [a, b] = [await first.json(), await retry.json()];
+    expect(b).toEqual(a);
+    expect(await countItems(projectId)).toBe(1);
+
+    expect((await postWithKey(token, 'k2', body)).status).toBe(201);
+    expect(await countItems(projectId)).toBe(2);
+  });
+
+  it('concurrent retries with the same key create one task', async () => {
+    const { projectId, token } = await setupSpace();
+    const body = { spaceId: projectId, title: 'Once' };
+    const responses = await Promise.all([1, 2, 3].map(() => postWithKey(token, 'k', body)));
+    const ids = await Promise.all(responses.map(async (r) => (await r.json()).task.id));
+    expect(new Set(ids).size).toBe(1);
+    expect(await countItems(projectId)).toBe(1);
+  });
+
+  it('keys are scoped per API token', async () => {
+    const { projectId, token } = await setupSpace();
+    const otherEmail = uniqueEmail();
+    await addScopedMember(projectId, otherEmail);
+    const otherToken = await mintPat(otherEmail);
+    const body = { spaceId: projectId, title: 'Twice' };
+    expect((await postWithKey(token, 'same', body)).status).toBe(201);
+    expect((await postWithKey(otherToken, 'same', body)).status).toBe(201);
+    expect(await countItems(projectId)).toBe(2);
+  });
+
+  it('a failed attempt is not replayed: the retry with the same key runs', async () => {
+    const { projectId, token } = await setupSpace();
+    expect((await postWithKey(token, 'k', { spaceId: projectId, title: '' })).status).toBe(422);
+    expect((await postWithKey(token, 'k', { spaceId: projectId, title: 'Ok' })).status).toBe(201);
+    expect(await countItems(projectId)).toBe(1);
+  });
+
+  it('also covers team-task creation', async () => {
+    const { projectId, token } = await setupSpace();
+    const path = `/api/integration/spaces/${projectId}/team-tasks`;
+    expect((await postWithKey(token, 'k', { title: 'Team' }, path)).status).toBe(201);
+    expect((await postWithKey(token, 'k', { title: 'Team' }, path)).status).toBe(201);
+    expect(await countItems(projectId)).toBe(1);
+  });
+
+  it('an over-long key: 400, nothing created', async () => {
+    const { projectId, token } = await setupSpace();
+    const res = await postWithKey(token, 'x'.repeat(256), { spaceId: projectId, title: 'No' });
+    expect(res.status).toBe(400);
+    expect(await countItems(projectId)).toBe(0);
+  });
+});
+
 describe('GET /api/integration/claimable-tasks', () => {
   it('returns only unassigned, not-done, not-deleted in my projects', async () => {
     const { projectId, listId, memberId, token } = await setupSpace();

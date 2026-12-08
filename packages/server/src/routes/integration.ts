@@ -50,6 +50,7 @@ import {
   type SPTask,
 } from '@plainspace/shared';
 import { readJson } from '../lib/json.js';
+import { idempotent } from '../lib/idempotency.js';
 import { hasItemCapacity, ITEM_CAPACITY_ERROR } from '../services/item-capacity.js';
 
 export const integrationRoutes = new Hono<{ Variables: ApiTokenContext }>();
@@ -307,8 +308,9 @@ integrationRoutes.get('/tasks', async (c) => {
 // collaborators see it. `spaceId` (id OR slug) is intersected with the caller's
 // membership — a foreign or unknown Space is 404 (never a leak). The task is
 // authored as the caller's own member for that Space (createdBy), mirroring the
-// in-app POST /items but PAT-authed instead of member-token-authed.
-integrationRoutes.post('/tasks', (c) => createTask(c));
+// in-app POST /items but PAT-authed instead of member-token-authed. An optional
+// `Idempotency-Key` header makes a retry replay the first 201 (lib/idempotency).
+integrationRoutes.post('/tasks', (c) => idempotent(c, c.get('apiTokenId'), () => createTask(c)));
 
 async function createTask(c: Context<{ Variables: ApiTokenContext }>, teamSpaceId?: string) {
   const emailLookup = c.get('apiTokenEmailLookup');
@@ -714,7 +716,9 @@ integrationRoutes.get('/spaces/:spaceId/team-tasks', async (c) => {
   });
 });
 
-integrationRoutes.post('/spaces/:spaceId/team-tasks', (c) => createTask(c, c.req.param('spaceId')));
+integrationRoutes.post('/spaces/:spaceId/team-tasks', (c) =>
+  idempotent(c, c.get('apiTokenId'), () => createTask(c, c.req.param('spaceId'))),
+);
 
 integrationRoutes.patch('/spaces/:spaceId/team-tasks/:taskId', async (c) => {
   const taskId = c.req.param('taskId');
