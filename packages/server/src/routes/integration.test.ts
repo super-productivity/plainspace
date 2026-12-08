@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import {
   API_TOKEN_PREFIX,
@@ -248,6 +248,29 @@ describe('POST /api/integration/tasks/:taskId/claim', () => {
 
     const [row] = await db.select().from(items).where(eq(items.id, item.id));
     expect(row.assignedTo).toBe(memberId);
+  });
+
+  it('losing to a concurrent check-off: 404, not 409', async () => {
+    const { projectId, listId, token } = await setupSpace();
+    const item = await addItem(listId, projectId, { text: 'race' });
+
+    // Check the task off in a transaction that holds the row until the claim,
+    // which already read it as open, is waiting on it.
+    let claim!: Promise<Response>;
+    await db.transaction(async (tx) => {
+      await tx.update(items).set({ checked: true }).where(eq(items.id, item.id));
+      claim = authPost(`/api/integration/tasks/${item.id}/claim`, token);
+      await vi.waitFor(async () => {
+        const [row] = await pgClient`
+          select count(*)::int as waiting from pg_stat_activity
+          where datname = current_database() and wait_event_type = 'Lock'
+        `;
+        expect(row.waiting).toBe(1);
+      });
+    });
+    expect((await claim).status).toBe(404);
+    const [row] = await db.select().from(items).where(eq(items.id, item.id));
+    expect(row.assignedTo).toBeNull();
   });
 });
 
@@ -701,6 +724,57 @@ describe('GET /api/integration/tasks?updatedSince (polling)', () => {
     const { token } = await setupSpace();
     const res = await authGet('/api/integration/tasks?updatedSince=not-a-date', token);
     expect(res.status).toBe(422);
+  });
+
+  const since = (token: string, cursor: string) =>
+    authGet(`/api/integration/tasks?updatedSince=${encodeURIComponent(cursor)}`, token).then((r) =>
+      r.json(),
+    );
+
+  it('polling with the returned updatedAt does not re-send that row (µs vs ms)', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    await addItem(listId, projectId, { assignedTo: memberId });
+    const [{ updatedAt }] = (await (await authGet('/api/integration/tasks', token)).json()).tasks;
+    expect(await since(token, updatedAt)).toEqual({ tasks: [], removedTaskIds: [] });
+  });
+
+  it('stamps updatedAt at write time, not at transaction start', async () => {
+    const { projectId, listId } = await setupSpace();
+    const item = await addItem(listId, projectId);
+    await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_sleep(0.05)`);
+      await tx.update(items).set({ text: 'late' }).where(eq(items.id, item.id));
+      const [{ start }] = await tx.execute<{ start: string }>(sql`select now() as start`);
+      const [row] = await tx.select().from(items).where(eq(items.id, item.id));
+      expect(row.updatedAt.getTime() - new Date(start).getTime()).toBeGreaterThanOrEqual(50);
+    });
+  });
+
+  it('lists tasks deleted, released or handed on since the cursor in removedTaskIds', async () => {
+    const { projectId, listId, memberId, token } = await setupSpace();
+    const other = await addScopedMember(projectId, uniqueEmail());
+    const [kept, deleted, released, handed, untouched] = await Promise.all(
+      [1, 2, 3, 4, 5].map(() => addItem(listId, projectId, { assignedTo: memberId })),
+    );
+    const cursor = new Date().toISOString();
+    await new Promise((r) => setTimeout(r, 5));
+    await patchDone(kept.id, token, true);
+    const del = await app.request(`/api/integration/tasks/${deleted.id}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    expect(del.status).toBe(204);
+    await patchTask(released.id, token, { assigneeId: null });
+    await patchTask(handed.id, token, { assigneeId: other.id });
+
+    const body = await since(token, cursor);
+    expect(body.tasks.map((t: { id: string }) => t.id)).toEqual([kept.id]);
+    expect([...body.removedTaskIds].sort()).toEqual([deleted.id, released.id, handed.id].sort());
+    expect(body.removedTaskIds).not.toContain(untouched.id);
+
+    // A full sync has no tombstones.
+    const full = await (await authGet('/api/integration/tasks', token)).json();
+    expect(full).not.toHaveProperty('removedTaskIds');
   });
 });
 

@@ -380,6 +380,10 @@ export interface SPMeResponse {
 
 export interface SPTasksResponse {
   tasks: SPTask[];
+  // Only with `?updatedSince=`: tasks in the caller's Spaces changed since then
+  // that are no longer theirs (deleted, released, handed on). May include ids
+  // the caller never held.
+  removedTaskIds?: string[];
 }
 
 // Response of POST /api/integration/tasks/:taskId/claim.
