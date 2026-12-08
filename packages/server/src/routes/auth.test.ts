@@ -165,6 +165,34 @@ describe('login-code rate limits', () => {
     const res = await post(home.slug, 'verify-login-code', { email, code: emailedCode() });
     expect(res.status).toBe(200);
   });
+  it('refunds the per-email slot when the code email fails to send', async () => {
+    const email = `smtp-${randomBytes(4).toString('hex')}@example.com`;
+    const { project } = await createProject('Flaky SMTP');
+    await verifiedMemberWithToken(project.id, email);
+    const send = vi.mocked(sendVerificationCode);
+    send.mockClear();
+    send.mockRejectedValueOnce(new Error('SMTP send failed'));
+
+    expect((await post(project.slug, 'request-login-code', { email })).status).toBe(200);
+    // The failure handler runs off the response path; wait for it to drop the row.
+    await expect
+      .poll(
+        async () =>
+          (
+            await db
+              .select()
+              .from(loginVerifications)
+              .where(eq(loginVerifications.projectId, project.id))
+          ).length,
+      )
+      .toBe(0);
+
+    // An immediate retry gets a fresh code instead of waiting out the window.
+    expect((await post(project.slug, 'request-login-code', { email })).status).toBe(200);
+    expect(send).toHaveBeenCalledTimes(2);
+    const res = await post(project.slug, 'verify-login-code', { email, code: emailedCode() });
+    expect(res.status).toBe(200);
+  });
 });
 
 describe('member session lifecycle', () => {
