@@ -663,3 +663,88 @@ describe('ChecklistCard item deletion', () => {
     expect(document.activeElement).toBe(source);
   });
 });
+
+// handleDragEnd is Sortable's onEnd. Tests simulate Sortable's DOM move, then
+// fire onEnd with the event Sortable would send.
+describe('ListCard drag and drop', () => {
+  type DragEnd = (evt: {
+    item: HTMLElement;
+    from: HTMLElement;
+    to: HTMLElement;
+    oldIndex?: number;
+    newIndex?: number;
+  }) => void;
+
+  function setupDrag(slug: string) {
+    renderCard([item('i1', 'First', 1000), item('i2', 'Second', 2000), item('i3', 'Third', 3000)], {
+      slug,
+    });
+    const [container, options] = sortableCreate.mock.calls[0] as unknown as [
+      HTMLElement,
+      { onEnd: DragEnd },
+    ];
+    const row = (id: string) => container.querySelector<HTMLElement>(`[data-item-id="${id}"]`)!;
+    const order = () =>
+      [...container.querySelectorAll('[data-item-id]')].map((el) =>
+        el.getAttribute('data-item-id'),
+      );
+    return { container, onEnd: options.onEnd, row, order };
+  }
+
+  it('reverts Sortable’s DOM move and commits the midpoint between the new neighbours', async () => {
+    const { container, onEnd, row, order } = setupDrag('dnd-same');
+    const node = row('i1');
+    container.insertBefore(node, row('i3')); // Sortable moved i1 between i2 and i3
+
+    onEnd({ item: node, from: container, to: container, oldIndex: 0, newIndex: 1 });
+
+    expect(moveItem).toHaveBeenCalledWith('i1', 'list-1', 2500);
+    expect(api.updateItem).toHaveBeenCalledWith(
+      'dnd-same',
+      'i1',
+      { position: 2500 },
+      expect.any(AbortSignal),
+    );
+    // Solid re-rendered from the store; no duplicate row left behind.
+    await waitFor(() => expect(order()).toEqual(['i2', 'i1', 'i3']));
+  });
+
+  it('moves a row into another list and restores it in the source DOM', () => {
+    const { container, onEnd, row, order } = setupDrag('dnd-cross');
+    const other = { ...item('j1', 'Other list row', 4000), listId: 'list-2' };
+    state.items = [...state.items, other];
+    const target = document.createElement('div');
+    target.setAttribute('data-list-id', 'list-2');
+    target.innerHTML = '<div data-item-id="j1"></div>';
+    document.body.appendChild(target);
+    const node = row('i2');
+    target.insertBefore(node, target.firstChild); // dropped above j1
+
+    onEnd({ item: node, from: container, to: target, oldIndex: 1, newIndex: 0 });
+
+    expect(api.updateItem).toHaveBeenCalledWith(
+      'dnd-cross',
+      'i2',
+      { listId: 'list-2', position: 2000 },
+      expect.any(AbortSignal),
+    );
+    // The node went back to its source slot: Solid, not Sortable, owns both
+    // lists' DOM. (This harness renders every row regardless of listId, so the
+    // source keeps showing i2 — exactly once.)
+    expect(target.querySelector('[data-item-id="i2"]')).toBeNull();
+    expect(order()).toEqual(['i1', 'i2', 'i3']);
+    target.remove();
+  });
+
+  it('ignores a drop back onto the same slot and a node Solid already detached', () => {
+    const { container, onEnd, row, order } = setupDrag('dnd-noop');
+
+    onEnd({ item: row('i2'), from: container, to: container, oldIndex: 1, newIndex: 1 });
+    const detached = row('i3').cloneNode(true) as HTMLElement;
+    onEnd({ item: detached, from: container, to: container, oldIndex: 2, newIndex: 0 });
+
+    expect(api.updateItem).not.toHaveBeenCalled();
+    expect(moveItem).not.toHaveBeenCalled();
+    expect(order()).toEqual(['i1', 'i2', 'i3']);
+  });
+});
