@@ -71,7 +71,8 @@ first="$(fingerprint)"
 # SIGPIPE when grep exits at an early match.
 logs="$(docker logs keys-app 2>&1)"
 grep -q 'Back up this directory now' <<<"$logs" || fail "no key generation notice"
-if docker inspect -f '{{json .Config.Env}}' keys-app | grep -qE 'EMAIL_ENC_KEY=|VAPID_PRIVATE_KEY=|PGPASSWORD='; then
+config_env="$(docker inspect -f '{{json .Config.Env}}' keys-app)"
+if grep -qE 'EMAIL_ENC_KEY=|VAPID_PRIVATE_KEY=|PGPASSWORD=' <<<"$config_env"; then
   fail "a secret is in the container config"
 fi
 
@@ -88,7 +89,7 @@ status="$(docker wait keys-app)"
 [ "$status" != 0 ] || fail "booted although its keys were lost"
 logs="$(docker logs keys-app 2>&1)"
 grep -q 'Restore the keys from your backup' <<<"$logs" || fail "did not explain the lost keys"
-docker volume ls -q | grep -qx "$volume" && [ -z "$(docker run --rm -v "$volume:/k" --entrypoint ls "$image" -A /k)" ] ||
+docker volume inspect "$volume" >/dev/null 2>&1 && [ -z "$(docker run --rm -v "$volume:/k" --entrypoint ls "$image" -A /k)" ] ||
   fail "wrote new keys although the database has data"
 
 echo "PASS: keys boot test"
