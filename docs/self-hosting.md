@@ -80,6 +80,15 @@ Required values:
   destructive:** changing the keys forces every `push_subscriptions` row to
   re-register on the user's next visit. Escrow alongside the email keys.
 
+**Generated keys (other self-hosting setups).** Leave the email and VAPID
+keys unset and the image generates them on first boot into `/keys`
+(`PLAINSPACE_KEYS_DIR`); mount a volume there and back it up like the keys
+above. A key set in the environment always wins. If keys are missing but the
+database already has tables, the container refuses to start: restore the keys
+volume instead of letting new keys replace it. The database password can come
+from a file via `PGPASSWORD_FILE` (then leave it out of `DATABASE_URL`). The
+app runs as uid/gid 10001.
+
 `APP_PORT` defaults to `3000` and `APP_BIND` defaults to `127.0.0.1` — only
 a reverse proxy on the same host can reach the container. If your proxy
 runs on a different host, see the note at the end of §5.
@@ -88,7 +97,9 @@ runs on a different host, see the note at the end of §5.
 
 The host does not build the image. CI builds it on every push to `main` and
 publishes it to GHCR (`ghcr.io/super-productivity/plainspace-app`, public —
-no `docker login` needed). First start:
+no `docker login` needed); a release tag `vX.Y.Z` publishes the same tested
+image as `plainspace-app:vX.Y.Z` (`latest` only moves with `main`). First
+start:
 
 ```sh
 docker compose pull

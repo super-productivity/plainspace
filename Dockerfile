@@ -41,7 +41,8 @@ WORKDIR /app
 
 ENV NODE_ENV=production \
     PORT=3000 \
-    TRUST_PROXY=1
+    TRUST_PROXY=1 \
+    PLAINSPACE_KEYS_DIR=/keys
 
 # Copy the runtime dependency graph and only the source/artifacts needed to
 # migrate and serve. The TypeScript runtime remains the KISS choice until the
@@ -59,8 +60,12 @@ COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 
 # The app only reads /app, so it stays root-owned: the runtime user can't
 # modify its own code or node_modules, and no `chown -R` layer duplicates them.
+# Fixed uid/gid: self-host stacks hand the app files (e.g. a database password)
+# owned by it. Keys missing from the environment are generated into /keys on
+# first boot (docker/entrypoint.sh); mount a volume there and back it up.
 RUN chmod +x /usr/local/bin/entrypoint.sh && \
-    addgroup -S app && adduser -S app -G app
+    addgroup -S -g 10001 app && adduser -S -u 10001 -G app app && \
+    install -d -o app -g app -m 0700 /keys
 
 USER app
 
