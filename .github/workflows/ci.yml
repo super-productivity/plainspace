@@ -3,6 +3,8 @@ name: CI
 on:
   push:
     branches: [main]
+    # Release: pushing vX.Y.Z publishes plainspace-app:vX.Y.Z (see `publish`).
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
 
 # Least privilege by default; only `publish` widens it. Actions are pinned by
@@ -167,14 +169,16 @@ jobs:
             http://127.0.0.1:3000/health >/dev/null
           curl -fsS http://127.0.0.1:3000/ | grep -q 'id="root"' \
             || { echo "::error::SPA shell not served"; exit 1; }
+      - name: Boot without keys (generated on first boot, lost-volume refusal)
+        run: scripts/docker-keys-boot-test.sh plainspace-app:ci
       - name: Container logs on failure
         if: failure()
         run: docker logs app || true
       - name: Save the tested image for publish
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         run: docker save plainspace-app:ci | gzip > image.tar.gz
       - name: Upload the tested image
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: plainspace-image
@@ -183,12 +187,12 @@ jobs:
 
   # Push the exact image docker-smoke booted to GHCR — deploy hosts pull the
   # prebuilt image instead of building (docs/self-hosting.md §4). Only after
-  # every other job is green, and only on main — PRs never push. This job runs
-  # no repo code (no checkout/build), so `packages: write` is exposed to nothing
-  # but the pinned login action and the docker CLI.
+  # every other job is green, and only on main or a release tag — PRs never
+  # push. This job runs no repo code (no checkout/build), so `packages: write`
+  # is exposed to nothing but the pinned login action and the docker CLI.
   publish:
     needs: [check, unit-test, e2e, docker-smoke]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -208,7 +212,9 @@ jobs:
         run: |
           docker load < image.tar.gz
           IMAGE="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/plainspace-app"
-          for tag in latest "$GITHUB_SHA"; do
+          # A release tag gets its own versioned tag; only main moves `latest`.
+          if [ "$GITHUB_REF_TYPE" = tag ]; then tags="$GITHUB_REF_NAME $GITHUB_SHA"; else tags="latest $GITHUB_SHA"; fi
+          for tag in $tags; do
             docker tag plainspace-app:ci "$IMAGE:$tag"
             docker push "$IMAGE:$tag"
           done
