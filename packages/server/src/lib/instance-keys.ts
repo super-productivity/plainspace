@@ -30,7 +30,15 @@ const readKeyFile = (dir: string, name: KeyName): string => {
 
 /** Keys set neither in the environment nor in the keys directory. */
 export function findMissingKeys(env: Env, dir: string): KeyName[] {
-  return KEY_NAMES.filter((name) => !env[name] && !readKeyFile(dir, name));
+  const missing = KEY_NAMES.filter((name) => !env[name] && !readKeyFile(dir, name));
+  // A lone VAPID file is a half-written pair (crash between the two writes):
+  // regenerate both rather than refuse forever. A half from the env stays an error.
+  const pub = missing.includes('VAPID_PUBLIC_KEY');
+  const priv = missing.includes('VAPID_PRIVATE_KEY');
+  if (pub !== priv && !env.VAPID_PUBLIC_KEY && !env.VAPID_PRIVATE_KEY) {
+    missing.push(pub ? 'VAPID_PRIVATE_KEY' : 'VAPID_PUBLIC_KEY');
+  }
+  return missing;
 }
 
 /** Fresh values for `missing`; the VAPID pair is only ever generated together. */

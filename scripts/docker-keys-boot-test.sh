@@ -67,7 +67,10 @@ echo "==> First boot without keys"
 start
 wait_health
 first="$(fingerprint)"
-docker logs keys-app 2>&1 | grep -q 'Back up this directory now' || fail "no key generation notice"
+# Read into a variable: with pipefail, `docker logs | grep -q` can fail on
+# SIGPIPE when grep exits at an early match.
+logs="$(docker logs keys-app 2>&1)"
+grep -q 'Back up this directory now' <<<"$logs" || fail "no key generation notice"
 if docker inspect -f '{{json .Config.Env}}' keys-app | grep -qE 'EMAIL_ENC_KEY=|VAPID_PRIVATE_KEY=|PGPASSWORD='; then
   fail "a secret is in the container config"
 fi
@@ -83,8 +86,8 @@ docker volume rm "$volume" >/dev/null
 start
 status="$(docker wait keys-app)"
 [ "$status" != 0 ] || fail "booted although its keys were lost"
-docker logs keys-app 2>&1 | grep -q 'Restore the keys from your backup' ||
-  fail "did not explain the lost keys"
+logs="$(docker logs keys-app 2>&1)"
+grep -q 'Restore the keys from your backup' <<<"$logs" || fail "did not explain the lost keys"
 docker volume ls -q | grep -qx "$volume" && [ -z "$(docker run --rm -v "$volume:/k" --entrypoint ls "$image" -A /k)" ] ||
   fail "wrote new keys although the database has data"
 

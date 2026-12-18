@@ -84,6 +84,21 @@ describe('findMissingKeys', () => {
   });
 });
 
+describe('findMissingKeys VAPID pair', () => {
+  it('regenerates both halves when only one VAPID file exists', () => {
+    writeFileSync(path.join(dir, 'vapid-public-key'), 'orphan');
+    expect(findMissingKeys({}, dir)).toEqual(
+      expect.arrayContaining(['VAPID_PUBLIC_KEY', 'VAPID_PRIVATE_KEY']),
+    );
+  });
+
+  it('leaves a half set in the environment to fail loudly', () => {
+    expect(() => generateKeys(findMissingKeys({ VAPID_PUBLIC_KEY: 'x' }, dir))).toThrow(
+      /set both or neither/,
+    );
+  });
+});
+
 describe('generateKeys', () => {
   it('refuses to generate half a VAPID pair', () => {
     expect(() => generateKeys(['VAPID_PRIVATE_KEY'])).toThrow(/set both or neither/);
