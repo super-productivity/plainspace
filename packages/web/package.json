@@ -14,7 +14,7 @@
   },
   "dependencies": {
     "@fontsource/caveat": "^5.3.1",
-    "@fontsource/fraunces": "^5.2.9",
+    "@fontsource/fraunces": "^5.3.2",
     "@fontsource/jetbrains-mono": "^5.2.8",
     "@plainspace/shared": "*",
     "@solidjs/router": "^0.15.3",
